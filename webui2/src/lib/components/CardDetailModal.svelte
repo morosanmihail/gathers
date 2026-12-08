@@ -22,9 +22,13 @@
 		onAdjust?: (finish: string, delta: number, purchase?: Money | null) => void;
 		/** Deck view only: change the row's Have (`quantity`) or Want count. */
 		onDeckAdjust?: (delta: number, field: 'quantity' | 'wantQuantity') => void;
+		/** The deck's boards, for moving this row; with `onDeckMove`. */
+		deckBoards?: string[];
+		/** Moves the whole row (Have and Want) to another board. */
+		onDeckMove?: (toBoard: string) => void;
 	}
 
-	let { card, onclose, onWantChange, onAdjust, onDeckAdjust }: Props = $props();
+	let { card, onclose, onWantChange, onAdjust, onDeckAdjust, deckBoards = [], onDeckMove }: Props = $props();
 	const deckRow = $derived(card as DeckCard);
 
 	const wantQty = $derived((card as CollectionCard).wantQuantity ?? 0);
@@ -237,6 +241,26 @@
 								<button class="qty-btn add" onclick={() => onDeckAdjust(1, 'wantQuantity')}>+</button>
 							</span>
 						</div>
+						{#if onDeckMove && deckBoards.length > 1}
+							<div class="card-detail-row">
+								<span class="card-detail-label" title="Moves every copy, had and wanted, to another board">Board</span>
+								<select
+									class="select deck-detail-board"
+									value={deckRow.board ?? ''}
+									disabled={(deckRow.quantity ?? 0) <= 0 && (deckRow.wantQuantity ?? 0) <= 0}
+									onchange={(e) => {
+										const target = e.currentTarget.value;
+										// Snap back until the move lands; the new board arrives with the reload
+										e.currentTarget.value = deckRow.board ?? '';
+										if (target !== (deckRow.board ?? '')) onDeckMove(target);
+									}}
+								>
+									{#each deckBoards as b (b)}
+										<option value={b}>{b}</option>
+									{/each}
+								</select>
+							</div>
+						{/if}
 					{/if}
 					{#if (card as CardGroup).entries}
 						{#if onAdjust}

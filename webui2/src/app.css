@@ -1393,6 +1393,20 @@ label.field-label {
 	padding: 8px 0;
 }
 
+/* Dragging a card between boards: every other board outlines itself as a target, and the one
+   under the pointer fills in. */
+.deck-board {
+	border: 1px dashed transparent;
+	border-radius: var(--radius);
+	transition: border-color 0.12s, background 0.12s;
+}
+.deck-board.drop-target { border-color: var(--border2); }
+.deck-board.drop-hover { border-color: var(--accent); background: var(--accent-glow); }
+.deck-drag { min-width: 0; }
+.deck-drag[draggable='true'], .deck-row[draggable='true'] { cursor: grab; }
+.deck-drag.dragging, .deck-row.dragging { opacity: 0.4; }
+.deck-detail-board { height: 28px; padding: 3px 6px; font-size: 0.82rem; }
+
 .deck-board-header {
 	display: flex;
 	align-items: baseline;
