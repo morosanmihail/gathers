@@ -47,6 +47,48 @@
 		const key = deckRowKey(detailOpened);
 		return cards.find((c) => deckRowKey(c) === key) ?? { ...detailOpened, quantity: 0, wantQuantity: 0 };
 	});
+	// The row being dragged between boards, shared by every board so each can tell whether it
+	// is a valid drop target.
+	let dragged = $state<DeckCard | null>(null);
+
+	// Browsers don't reliably scroll the window during a drag, so a long deck would leave the
+	// other boards out of reach. Near the top or bottom edge, scroll at a speed that grows the
+	// closer the pointer gets. The top edge starts below the sticky header, which covers the page.
+	const EDGE = 80;
+	const MAX_SPEED = 24;
+	$effect(() => {
+		if (!dragged) return;
+		let y: number | null = null;
+		let frame = 0;
+		const track = (e: DragEvent) => { y = e.clientY; };
+		// Leaving the window stops the scrolling rather than keeping the last speed going
+		const leave = (e: DragEvent) => { if (!e.relatedTarget) y = null; };
+		const stop = () => { dragged = null; };
+		const tick = () => {
+			if (y !== null) {
+				const top = document.querySelector('.main-header')?.getBoundingClientRect().bottom ?? 0;
+				const bottom = window.innerHeight;
+				let speed = 0;
+				if (y < top + EDGE) speed = -MAX_SPEED * Math.min(1, (top + EDGE - y) / EDGE);
+				else if (y > bottom - EDGE) speed = MAX_SPEED * Math.min(1, (y - (bottom - EDGE)) / EDGE);
+				if (speed) window.scrollBy(0, speed);
+			}
+			frame = requestAnimationFrame(tick);
+		};
+		document.addEventListener('dragover', track);
+		document.addEventListener('dragleave', leave);
+		// A drop outside every board, or a cancelled drag, still has to end the scrolling
+		document.addEventListener('drop', stop);
+		document.addEventListener('dragend', stop);
+		frame = requestAnimationFrame(tick);
+		return () => {
+			cancelAnimationFrame(frame);
+			document.removeEventListener('dragover', track);
+			document.removeEventListener('dragleave', leave);
+			document.removeEventListener('drop', stop);
+			document.removeEventListener('dragend', stop);
+		};
+	});
 	// Art view's side panel: the last hovered row across every board.
 	let hoveredKey = $state<string | null>(null);
 	const hovered = $derived(cards.find((c) => deckRowKey(c) === hoveredKey) ?? cards[0] ?? null);
@@ -200,6 +242,30 @@
 			// The server moved one copy between two rows; reload rather than reproduce that
 			// arithmetic, since the destination row may be new.
 			cards = await getDeckCards(deckId);
+		} catch (e) {
+			console.error('[gathers] deck move failed:', e);
+			actionError = `Couldn't move that card. ${e}`;
+		}
+	}
+
+	/**
+	 * Moves a whole row, Have and Want alike, to another board: what dragging a card or picking
+	 * a board in its details means, as opposed to the row's "Move to…", which shifts one copy.
+	 */
+	async function moveRow(card: DeckCard, toBoard: string) {
+		if ((card.board ?? '') === toBoard) return;
+		actionError = '';
+		try {
+			await moveDeckCard(
+				deckId, card.id, card.finish ?? '', card.board ?? '', toBoard,
+				card.quantity ?? 0, card.wantQuantity ?? 0
+			);
+			cards = await getDeckCards(deckId);
+			// The detail modal follows the card to its new board, where it may have merged
+			// into a row already there
+			if (detailOpened && deckRowKey(detailOpened) === deckRowKey(card)) {
+				detailOpened = { ...detailOpened, board: toBoard };
+			}
 		} catch (e) {
 			console.error('[gathers] deck move failed:', e);
 			actionError = `Couldn't move that card. ${e}`;
@@ -601,6 +667,9 @@
 						onclick={(c) => (detailOpened = c)}
 						onhover={(c) => (hoveredKey = deckRowKey(c))}
 						activeKey={hovered ? deckRowKey(hovered) : null}
+						dragging={dragged}
+						ondragcard={(c) => (dragged = c)}
+						ondropcard={moveRow}
 					/>
 				{/each}
 			</div>
@@ -700,5 +769,7 @@
 		card={detailCard}
 		onclose={() => (detailOpened = null)}
 		onDeckAdjust={(delta, field) => detailCard && adjust(detailCard, delta, field)}
+		deckBoards={boards}
+		onDeckMove={(toBoard) => detailCard && moveRow(detailCard, toBoard)}
 	/>
 {/if}

@@ -32,12 +32,47 @@
 		onhover?: (card: DeckCard) => void;
 		/** Art view: `deckRowKey` of the card the side panel shows. */
 		activeKey?: string | null;
+		/** The row being dragged, from whichever board; null when nothing is. */
+		dragging?: DeckCard | null;
+		ondragcard?: (card: DeckCard | null) => void;
+		/** A row was dropped on this board; moves every copy of it here. */
+		ondropcard?: (card: DeckCard, toBoard: string) => void;
 	}
 
 	let {
 		deck, board, cards, availability = {}, boards, collections = [],
-		onAdjust, onMove, onTransfer, onclick, onhover, activeKey = null
+		onAdjust, onMove, onTransfer, onclick, onhover, activeKey = null,
+		dragging = null, ondragcard, ondropcard
 	}: Props = $props();
+
+	// Dragging only means something with somewhere else to drop
+	const canDrag = $derived(!!ondropcard && boards.length > 1);
+	// A drop back onto the board the row came from would be a no-op, so it isn't offered
+	const acceptsDrop = $derived(!!dragging && (dragging.board ?? '') !== board);
+	let dropHover = $state(0);
+
+	function dragStart(e: DragEvent, card: DeckCard) {
+		if (!e.dataTransfer) return;
+		e.dataTransfer.effectAllowed = 'move';
+		// Firefox won't start a drag without some data; the row itself travels in `dragging`
+		e.dataTransfer.setData('text/plain', card.name ?? card.id);
+		ondragcard?.(card);
+	}
+
+	function dragOver(e: DragEvent) {
+		if (!acceptsDrop) return;
+		e.preventDefault();
+		if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+	}
+
+	function drop(e: DragEvent) {
+		dropHover = 0;
+		if (!acceptsDrop || !dragging) return;
+		e.preventDefault();
+		const card = dragging;
+		ondragcard?.(null);
+		ondropcard?.(card, board);
+	}
 
 	/** Art view badge: have/want while slots are unfilled, else the pile size. */
 	function artBadge(card: DeckCard): string | null {
@@ -74,19 +109,40 @@
 	}
 </script>
 
-<section class="deck-board">
+<!-- The whole board is the drop target, so a card can land on an empty board or between
+     tiles. `dropHover` counts enter/leave pairs, since entering a child leaves the parent. -->
+<section
+	class="deck-board"
+	class:drop-target={acceptsDrop}
+	class:drop-hover={acceptsDrop && dropHover > 0}
+	aria-label="{board} board"
+	ondragenter={() => acceptsDrop && dropHover++}
+	ondragleave={() => acceptsDrop && (dropHover = Math.max(0, dropHover - 1))}
+	ondragover={dragOver}
+	ondrop={drop}
+>
 	<header class="deck-board-header">
 		<h2 class="deck-board-title">{board}</h2>
 		<span class="deck-board-count">{count} card{count === 1 ? '' : 's'}</span>
 	</header>
 
 	{#if cards.length === 0}
-		<p class="deck-board-empty">Nothing on this board yet.</p>
+		<p class="deck-board-empty">
+			{acceptsDrop ? 'Drop a card here to move it to this board.' : 'Nothing on this board yet.'}
+		</p>
 	{:else if app.viewMode === 'art'}
 		<!-- One tile per row, its slots stacked; unfilled slots are in the badge
 		     ("1/4") and a row with nothing held yet is dimmed. -->
 		<div class="art-grid">
 			{#each cards as card (deckRowKey(card))}
+				<div
+					class="deck-drag"
+					class:dragging={dragging && deckRowKey(dragging) === deckRowKey(card)}
+					draggable={canDrag}
+					role="presentation"
+					ondragstart={(e) => dragStart(e, card)}
+					ondragend={() => ondragcard?.(null)}
+				>
 				<CardArtTile
 					{card}
 					copies={deckSlots(card)}
@@ -97,11 +153,20 @@
 					onhover={() => onhover?.(card)}
 					onclick={() => onclick?.(card)}
 				/>
+				</div>
 			{/each}
 		</div>
 	{:else if app.viewMode !== 'list'}
 		<div class="card-grid">
-			{#each cards as card (card.id + ':' + (card.finish ?? '') + ':' + (card.board ?? ''))}
+			{#each cards as card (deckRowKey(card))}
+				<div
+					class="deck-drag"
+					class:dragging={dragging && deckRowKey(dragging) === deckRowKey(card)}
+					draggable={canDrag}
+					role="presentation"
+					ondragstart={(e) => dragStart(e, card)}
+					ondragend={() => ondragcard?.(null)}
+				>
 				<DeckTile
 					{card}
 					{otherBoards}
@@ -112,21 +177,26 @@
 					{onMove}
 					{onclick}
 				/>
+				</div>
 			{/each}
 		</div>
 	{:else}
 		<!-- Each row is its own grid, so the columns line up only if every row has the same ones;
 		     both dropdowns depend on the board rather than the card, so they always do -->
 		<div class="deck-row-list" class:has-move={otherBoards.length > 0} class:has-transfer={canTransfer}>
-			{#each cards as card (card.id + ':' + (card.finish ?? '') + ':' + (card.board ?? ''))}
+			{#each cards as card (deckRowKey(card))}
 				{@const others = elsewhere(card)}
 				{@const short = shortfall(card)}
 				{@const owned = inCollections(card)}
 				{@const missing = Math.max(0, (card.wantQuantity ?? 0) - (card.quantity ?? 0))}
 				<div
 					class="deck-row"
+					class:dragging={dragging && deckRowKey(dragging) === deckRowKey(card)}
 					role="row"
 					tabindex="0"
+					draggable={canDrag}
+					ondragstart={(e) => dragStart(e, card)}
+					ondragend={() => ondragcard?.(null)}
 					onclick={() => onclick?.(card)}
 					onkeydown={(e) => e.key === 'Enter' && onclick?.(card)}
 				>
