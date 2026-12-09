@@ -15,6 +15,7 @@ import type {
 	ValueBreakdown,
 	Settings,
 	EnvOverride,
+	PriceSourceOption,
 	PartialBy,
 	CollectionKind,
 	DeckEntry,
@@ -969,6 +970,12 @@ export async function getSettings(): Promise<Settings> {
 // here doesn't take effect while the variable is set.
 export async function getEnvOverrides(): Promise<EnvOverride[]> {
 	return fetchJSON('/api/settings/env_overrides');
+}
+
+// Every retailer the active systems' price sources can list cards under —
+// what `price_source_priority` can rank.
+export async function getPriceSources(): Promise<PriceSourceOption[]> {
+	return fetchJSON('/api/settings/price_sources');
 }
 
 export async function saveSettings(settings: Settings): Promise<Settings> {

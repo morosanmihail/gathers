@@ -3,6 +3,9 @@ use aide::axum::{
     routing::{get, post},
 };
 use axum::{Json, extract::State, http::StatusCode};
+use std::collections::BTreeMap;
+
+use retrieval::{NamedRetrievalSystem as _, RetrievalSystem, RetrievalSystemTrait as _};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -16,6 +19,7 @@ pub fn settings_routes() -> ApiRouter<GathersState> {
         .api_route("/", get(get_settings).post(post_settings))
         .api_route("/restart", post(restart_server))
         .api_route("/env_overrides", get(get_env_overrides))
+        .api_route("/price_sources", get(get_price_sources))
         .route("/backup", crate::backup_api::backup_route())
 }
 
@@ -60,6 +64,56 @@ async fn get_env_overrides() -> Result<Json<Vec<EnvOverride>>, (StatusCode, Json
         }
     }
     Ok(Json(overrides))
+}
+
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+struct PriceSourceOption {
+    /// What `ServerConfig::price_source_priority` names it by: the key its
+    /// prices are listed under in `CardPrices::paper`, e.g. `cardmarket`.
+    key: String,
+    /// Ids of the price sources listing it, e.g. `mtgjson` or `tcgcsv`.
+    sources: Vec<String>,
+    /// Active systems it prices cards for (`NamedRetrievalSystem::name()`).
+    systems: Vec<String>,
+}
+
+/// Every retailer the active systems' price sources can list cards under —
+/// what `price_source_priority` can rank — sorted by key.
+async fn get_price_sources(
+    State(state): State<GathersState>,
+) -> Result<Json<Vec<PriceSourceOption>>, (StatusCode, Json<ErrorPayload>)> {
+    if demo_mode() {
+        return Err(demo_err());
+    }
+    let systems = crate::collections::clone_retrieval_systems_by_name(&state).await;
+    Ok(Json(price_source_options(systems.values())))
+}
+
+fn price_source_options<'a>(systems: impl IntoIterator<Item = &'a RetrievalSystem>) -> Vec<PriceSourceOption> {
+    let mut options: BTreeMap<String, PriceSourceOption> = BTreeMap::new();
+    for system in systems {
+        for retailer in system.retailers() {
+            let option = options.entry(retailer.key.clone()).or_insert_with(|| PriceSourceOption {
+                key: retailer.key,
+                sources: Vec::new(),
+                systems: Vec::new(),
+            });
+            if !option.sources.contains(&retailer.source) {
+                option.sources.push(retailer.source);
+            }
+            if !option.systems.iter().any(|s| s == system.name()) {
+                option.systems.push(system.name().to_string());
+            }
+        }
+    }
+    options
+        .into_values()
+        .map(|mut o| {
+            o.sources.sort();
+            o.systems.sort();
+            o
+        })
+        .collect()
 }
 
 /// Restarts the server in place (same binary, args and environment). The
@@ -130,6 +184,7 @@ async fn post_settings(
     ret.pricing_enabled = new_config.pricing_enabled;
     ret.collections_enabled = new_config.collections_enabled;
     ret.preferred_currency = new_config.preferred_currency.clone();
+    ret.price_source_priority = new_config.price_source_priority.clone();
     ret.restart_required |= restart_needed;
     drop(ret);
     Ok(Json(new_config))
@@ -144,4 +199,28 @@ fn write_atomically(path: &std::path::Path, contents: &str) -> std::io::Result<(
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn price_source_options_list_each_retailer_once_with_its_systems() {
+        let mtg = RetrievalSystem::MagicSQLiteRetrievalSystem(
+            retrieval::MagicSQLiteRetrievalSystem::new(Some("../data/testPrintings.db".into()), None).unwrap(),
+        );
+        let pokemon = RetrievalSystem::PokemonSQLiteRetrievalSystem(
+            retrieval::PokemonSQLiteRetrievalSystem::new(Some("../data/pokemon.db".into()), None).unwrap(),
+        );
+
+        let options = price_source_options([&mtg, &pokemon]);
+        let keys: Vec<&str> = options.iter().map(|o| o.key.as_str()).collect();
+        assert_eq!(keys, ["cardkingdom", "cardmarket", "cardsphere", "manapool", "tcgplayer"]);
+        let tcgplayer = options.iter().find(|o| o.key == "tcgplayer").unwrap();
+        assert_eq!(tcgplayer.sources, ["mtgjson", "tcgcsv"]);
+        assert_eq!(tcgplayer.systems, ["MagicSQLite", "PokemonSQLite"]);
+        let cardmarket = options.iter().find(|o| o.key == "cardmarket").unwrap();
+        assert_eq!(cardmarket.systems, ["MagicSQLite"]);
+    }
 }

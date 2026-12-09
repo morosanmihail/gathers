@@ -1,5 +1,5 @@
 mod models;
-mod prices;
+pub(crate) mod prices;
 mod tokens;
 mod unique;
 pub mod update;
@@ -8,14 +8,13 @@ pub use update::{download_mtg_db, download_prices};
 
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
 
 use ::models::mtg::FoilStyle;
 use ::models::{
-    Card, CardID, CardPrices, CollectorNumber, Set, SetCode,
+    Card, CardID, CollectorNumber, Set, SetCode,
     filters::{CardSearchFilters, SortField, SortOrder, UNIQUE_PRINTS, UniqueMode},
 };
 use models::{LEGALITY_FORMATS, SqlCard};
@@ -25,6 +24,7 @@ use tracing::info;
 
 use crate::systems::sql_helpers::{sql_pair_placeholders, sql_placeholders, sql_sort_dir};
 use crate::systems::mtg_unique_modes;
+use crate::prices::{MtgJsonPriceSource, PriceSource};
 use crate::{NamedRetrievalSystem, RetrievalSystemTrait, resolve_unique_mode};
 
 impl NamedRetrievalSystem for MagicSQLiteRetrievalSystem {
@@ -37,10 +37,8 @@ impl NamedRetrievalSystem for MagicSQLiteRetrievalSystem {
 pub struct MagicSQLiteRetrievalSystem {
     connection: Arc<tokio::sync::Mutex<Connection>>,
     db_path: String,
-    prices_path: Option<String>,
-    /// Connection to the prices DB, opened on first lookup and dropped by `reset_prices` so
-    /// the next lookup sees a freshly downloaded file (see `prices::open_prices`).
-    prices_conn: Arc<Mutex<Option<Connection>>>,
+    /// MTGJSON's prices (see `crate::prices`).
+    price_sources: Vec<PriceSource>,
     /// SQL ranking which printing best represents a card in the `unique` modes, built once
     /// from the columns this database has (see `unique::build_rank_sql`).
     rank_sql: Arc<String>,
@@ -171,8 +169,7 @@ impl MagicSQLiteRetrievalSystem {
         Ok(Self {
             connection: Arc::new(Mutex::new(conn)),
             db_path: path,
-            prices_path,
-            prices_conn: Arc::new(Mutex::new(None)),
+            price_sources: vec![MtgJsonPriceSource::new(prices_path).into()],
             rank_sql,
             token_base,
             foil_styles,
@@ -820,39 +817,8 @@ impl RetrievalSystemTrait for MagicSQLiteRetrievalSystem {
         Ok(resolved)
     }
 
-    async fn get_card_prices(&self, uuid: &str) -> eyre::Result<Option<CardPrices>> {
-        Ok(self.get_bulk_card_prices(vec![uuid.to_string()]).await?.remove(uuid))
-    }
-
-    async fn get_bulk_card_prices(
-        &self,
-        uuids: Vec<String>,
-    ) -> eyre::Result<HashMap<String, CardPrices>> {
-        let Some(prices_path) = &self.prices_path else {
-            return Ok(HashMap::new());
-        };
-        if uuids.is_empty() || !PathBuf::from(prices_path).exists() {
-            return Ok(HashMap::new());
-        }
-        let mut conn = self.prices_conn.lock().await;
-        if conn.is_none() {
-            *conn = Some(prices::open_prices(prices_path)?);
-        }
-        prices::query_prices(conn.as_ref().expect("opened above"), &uuids)
-    }
-
-    async fn update_prices(&self) -> eyre::Result<bool> {
-        let prices_path = match &self.prices_path {
-            Some(p) => p.clone(),
-            None => return Ok(false),
-        };
-        update::download_prices(&prices_path).await?;
-        self.reset_prices().await;
-        Ok(true)
-    }
-
-    async fn reset_prices(&self) {
-        *self.prices_conn.lock().await = None;
+    fn price_sources(&self) -> &[PriceSource] {
+        &self.price_sources
     }
 
     async fn update_backend(&self) -> eyre::Result<bool> {

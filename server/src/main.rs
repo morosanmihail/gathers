@@ -142,6 +142,9 @@ pub struct SystemInfo {
     /// ISO 4217 code of the currency card prices are taken in when a card is
     /// listed in several (see `ServerConfig::preferred_currency`).
     pub preferred_currency: String,
+    /// Retailers (keys of `CardPrices::paper`) a card is preferably valued
+    /// at, best first (see `ServerConfig::price_source_priority`).
+    pub price_source_priority: Vec<String>,
     /// Whether settings were saved that only take effect after a server
     /// restart. Stays set until the server restarts.
     pub restart_required: bool,
@@ -172,6 +175,8 @@ pub struct RetrievalState {
     pub pricing_enabled: bool,
     pub collections_enabled: bool,
     pub preferred_currency: String,
+    /// See `ServerConfig::price_source_priority`.
+    pub price_source_priority: Vec<String>,
     /// Whether price history is actually being kept; set once storage is up.
     pub price_history_enabled: bool,
     /// Set when saved settings need a restart to apply; a restart clears it
@@ -223,6 +228,7 @@ impl RetrievalState {
         pricing_enabled: bool,
         collections_enabled: bool,
         preferred_currency: String,
+        price_source_priority: Vec<String>,
     ) -> eyre::Result<RetrievalState> {
         let mut state = RetrievalState {
             mtg: None,
@@ -240,6 +246,7 @@ impl RetrievalState {
             pricing_enabled,
             collections_enabled,
             preferred_currency,
+            price_source_priority,
             price_history_enabled: false,
             restart_required: false,
             plugins: HashMap::new(),
@@ -352,7 +359,7 @@ impl RetrievalState {
             });
         }
         let demo_mode = std::env::var("DEMO_MODE").is_ok();
-        SystemInfo { system, systems, plugins, unique_modes, downloading, demo_mode, pricing_enabled: self.pricing_enabled, collections_enabled: self.collections_enabled, price_history_enabled: self.price_history_enabled, preferred_currency: self.preferred_currency.clone(), restart_required: self.restart_required, version: env!("GATHERS_VERSION").to_string() }
+        SystemInfo { system, systems, plugins, unique_modes, downloading, demo_mode, pricing_enabled: self.pricing_enabled, collections_enabled: self.collections_enabled, price_history_enabled: self.price_history_enabled, preferred_currency: self.preferred_currency.clone(), price_source_priority: self.price_source_priority.clone(), restart_required: self.restart_required, version: env!("GATHERS_VERSION").to_string() }
     }
 
     pub fn require_mtg(&self) -> Result<&RetrievalSystem, ApiError> {
@@ -546,6 +553,13 @@ pub struct ServerConfig {
     /// prices and collection totals alike.
     #[serde(default = "default_preferred_currency")]
     pub preferred_currency: String,
+    /// Retailers a card's price is taken from, best first: keys of
+    /// `CardPrices::paper` such as `cardmarket` or `tcgplayer` (see
+    /// `/api/settings/price_sources`). A card is valued at the first one
+    /// that lists it; when none does (or the list is empty) the server picks
+    /// one, preferring `preferred_currency`.
+    #[serde(default)]
+    pub price_source_priority: Vec<String>,
     /// Periodically re-download card and price databases for all active systems.
     #[serde(default = "auto_download::default_enabled")]
     pub auto_download_enabled: bool,
@@ -595,6 +609,15 @@ impl ServerConfig {
             return Err(format!("Port must be between 1 and 65535, got {}", self.port));
         }
         persistence::validate_currency(&self.preferred_currency)?;
+        let mut sources = std::collections::HashSet::new();
+        for source in &self.price_source_priority {
+            if source.trim().is_empty() || source.trim() != source {
+                return Err(format!("Invalid price source '{source}'"));
+            }
+            if !sources.insert(source.to_lowercase()) {
+                return Err(format!("Duplicate price source '{source}'"));
+            }
+        }
         if self.system.is_empty() {
             return Err("At least one system must be enabled".to_string());
         }
@@ -636,13 +659,14 @@ impl ServerConfig {
 
     /// Whether going from `self` to `new` changes anything that is only read
     /// at startup. `pricing_enabled`, `collections_enabled` and
-    /// `preferred_currency` are applied to the running server on save;
-    /// everything else needs a restart.
+    /// `preferred_currency` and `price_source_priority` are applied to the
+    /// running server on save; everything else needs a restart.
     fn restart_needed(&self, new: &ServerConfig) -> bool {
         let mut live_applied = self.clone();
         live_applied.pricing_enabled = new.pricing_enabled;
         live_applied.collections_enabled = new.collections_enabled;
         live_applied.preferred_currency = new.preferred_currency.clone();
+        live_applied.price_source_priority = new.price_source_priority.clone();
         toml::to_string(&live_applied).ok() != toml::to_string(new).ok()
     }
 }
@@ -813,6 +837,7 @@ async fn main() -> eyre::Result<()> {
             pricing_enabled: true,
             collections_enabled: true,
             preferred_currency: default_preferred_currency(),
+            price_source_priority: Vec::new(),
             auto_download_enabled: false,
             auto_download_interval_hours: 24,
             price_history_enabled: env_price_history().unwrap_or(false),
@@ -960,6 +985,7 @@ async fn main() -> eyre::Result<()> {
         config.pricing_enabled,
         config.collections_enabled,
         config.preferred_currency.clone(),
+        config.price_source_priority.clone(),
     )?;
 
     {
@@ -1345,6 +1371,7 @@ mod restart_needed_tests {
         new.pricing_enabled = !new.pricing_enabled;
         new.collections_enabled = !new.collections_enabled;
         new.preferred_currency = "USD".to_string();
+        new.price_source_priority = vec!["tcgplayer".to_string(), "cardmarket".to_string()];
         assert!(!config().restart_needed(&new));
     }
 
@@ -1412,8 +1439,11 @@ mod config_validation_tests {
 
     #[test]
     fn rejects_settings_the_server_cant_start_with() {
-        let changes: [fn(&mut ServerConfig); 8] = [
+        let changes: [fn(&mut ServerConfig); 11] = [
             |c| c.port = 0,
+            |c| c.price_source_priority = vec!["".into()],
+            |c| c.price_source_priority = vec![" cardmarket".into()],
+            |c| c.price_source_priority = vec!["cardmarket".into(), "CardMarket".into()],
             |c| c.port = 99999,
             |c| c.system.clear(),
             |c| c.system = vec![Systems::Scryfall, Systems::Sql],

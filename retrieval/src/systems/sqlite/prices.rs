@@ -15,7 +15,7 @@ const LOOKUP_CHUNK: usize = 500;
 /// every daily price update; the allocator never handed the freed maps back, so the server's
 /// memory crept up day after day. Querying by uuid instead keeps memory flat. MTGJSON ships
 /// `idx_prices_uuid`; it's created here when missing so lookups never scan the table.
-pub(super) fn open_prices(path: &str) -> eyre::Result<Connection> {
+pub(crate) fn open_prices(path: &str) -> eyre::Result<Connection> {
     info!(path, "Opening MTG prices");
     let conn = Connection::open(path)?;
     if let Err(e) = conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_prices_uuid ON prices (uuid)") {
@@ -25,7 +25,7 @@ pub(super) fn open_prices(path: &str) -> eyre::Result<Connection> {
 }
 
 /// Current paper retail prices for each of `uuids` that has any, keyed by uuid.
-pub(super) fn query_prices(conn: &Connection, uuids: &[String]) -> eyre::Result<HashMap<String, CardPrices>> {
+pub(crate) fn query_prices(conn: &Connection, uuids: &[String]) -> eyre::Result<HashMap<String, CardPrices>> {
     let unique: Vec<&String> = uuids.iter().collect::<HashSet<_>>().into_iter().collect();
     let mut paper_map: HashMap<String, HashMap<String, RetailerPrices>> = HashMap::new();
 

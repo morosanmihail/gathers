@@ -57,9 +57,15 @@ export function currencySymbol(currency: string = preferredCurrency()): string {
 	}
 }
 
+/** The server-configured retailers prices are preferably taken from, best first. */
+export function priceSourcePriority(): string[] {
+	return app.systemInfo?.price_source_priority ?? [];
+}
+
 // Same choice the server makes for collection totals (see
-// `preferred_retailer`): "raw", else — among retailers listing in the
-// preferred currency, or all of them when none do — cardmarket, else the
+// `preferred_retailer`): the first retailer in the price source priority
+// list that lists the card, else "raw", else — among retailers listing in
+// the preferred currency, or all of them when none do — cardmarket, else the
 // cheapest (ties broken by name).
 function preferredRetailer(cardPrices: CardPrices) {
 	const name = preferredRetailerName(cardPrices);
@@ -69,8 +75,15 @@ function preferredRetailer(cardPrices: CardPrices) {
 /** Key (in `CardPrices.paper`) of the retailer a card is valued at. */
 export function preferredRetailerName(cardPrices: CardPrices): string | undefined {
 	const paper = cardPrices.paper;
-	if (paper['raw']) return 'raw';
 	const listed = Object.entries(paper).filter(([, r]) => r.normal != null || r.foil != null);
+	for (const wanted of priceSourcePriority()) {
+		const lower = wanted.toLowerCase();
+		const matches = listed.filter(([k]) => k.toLowerCase() === lower);
+		// An exact match wins should two keys differ only by case.
+		const match = matches.find(([k]) => k === wanted) ?? matches[0];
+		if (match) return match[0];
+	}
+	if (paper['raw']) return 'raw';
 	const preferred = preferredCurrency();
 	const inPreferred = listed.filter(([, r]) => (r.currency ?? DEFAULT_CURRENCY) === preferred);
 	const candidates = inPreferred.length ? inPreferred : listed;
