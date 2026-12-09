@@ -1,5 +1,6 @@
 mod http;
 pub mod mirror;
+pub mod prices;
 mod systems;
 
 use std::collections::HashMap;
@@ -7,6 +8,9 @@ use std::collections::HashMap;
 use enum_dispatch::enum_dispatch;
 use models::{CardID, CardPrices, CollectorNumber, SetCode, filters::UniqueMode};
 pub use http::DownloadProgress;
+pub use prices::{
+    MtgJsonPriceSource, PriceSource, PriceSourceTrait, RetailerInfo, TcgCsvPriceSource,
+};
 pub use systems::plugin::{
     PluginCard, PluginInfo, PluginRetrievalSystem, PluginSearchFilters, PluginSearchRequest,
     PluginUpdateResponse,
@@ -104,26 +108,77 @@ pub trait RetrievalSystemTrait {
     ) -> eyre::Result<Vec<(SetCode, CollectorNumber, CardID)>>;
     async fn update_backend(&self) -> eyre::Result<bool>;
 
-    async fn get_card_prices(&self, _uuid: &str) -> eyre::Result<Option<CardPrices>> {
-        Ok(None)
+    /// Where this system's prices come from, in order: when two sources
+    /// list a card under the same retailer, the first one's prices are used.
+    /// Empty (the default) for a system without prices.
+    fn price_sources(&self) -> &[PriceSource] {
+        &[]
     }
 
+    /// Every retailer this system's sources can list cards under, in source
+    /// order, each once.
+    fn retailers(&self) -> Vec<RetailerInfo> {
+        let mut seen = std::collections::HashSet::new();
+        self.price_sources()
+            .iter()
+            .flat_map(|source| {
+                let id = source.id().to_string();
+                source.retailers().into_iter().map(move |key| RetailerInfo { key, source: id.clone() })
+            })
+            .filter(|r| seen.insert(r.key.clone()))
+            .collect()
+    }
+
+    async fn get_card_prices(&self, uuid: &str) -> eyre::Result<Option<CardPrices>> {
+        Ok(self.get_bulk_card_prices(vec![uuid.to_string()]).await?.remove(uuid))
+    }
+
+    /// Prices of each of `uuids` that any source has, every source's
+    /// retailers merged into one `CardPrices`.
     async fn get_bulk_card_prices(
         &self,
-        _uuids: Vec<String>,
+        uuids: Vec<String>,
     ) -> eyre::Result<HashMap<String, CardPrices>> {
-        Ok(HashMap::new())
+        let mut merged = HashMap::new();
+        if uuids.is_empty() {
+            return Ok(merged);
+        }
+        for source in self.price_sources() {
+            prices::merge_prices(&mut merged, source.get_bulk_card_prices(&uuids).await?);
+        }
+        Ok(merged)
     }
 
+    /// Updates every price source. `true` when any of them updated; a source
+    /// failing doesn't stop the others, and is only an error when none
+    /// updated.
     async fn update_prices(&self) -> eyre::Result<bool> {
-        Ok(false)
+        let mut updated = false;
+        let mut first_error = None;
+        for source in self.price_sources() {
+            match source.update().await {
+                Ok(u) => updated |= u,
+                Err(e) => {
+                    tracing::warn!(source = source.id(), error = %e, "Price source update failed");
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        match first_error {
+            Some(e) if !updated => Err(e),
+            _ => Ok(updated),
+        }
     }
 
-    /// Forgets anything read from the price database, so the next lookup
-    /// reads whatever is at its path now. `update_prices` does this for the
-    /// instance it was called on (and its clones), but not for an instance
-    /// created separately, e.g. by reloading the system.
-    async fn reset_prices(&self) {}
+    /// Forgets anything read from the price databases, so the next lookup
+    /// reads whatever is at their paths now. `update_prices` does this for
+    /// the instance it was called on (and its clones), but not for an
+    /// instance created separately, e.g. by reloading the system.
+    async fn reset_prices(&self) {
+        for source in self.price_sources() {
+            source.reset().await;
+        }
+    }
 }
 
 #[enum_dispatch(RetrievalSystem)]

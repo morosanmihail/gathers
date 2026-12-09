@@ -31,7 +31,7 @@ pub(crate) async fn scrape_to_path(path: &str) -> eyre::Result<()> {
 use std::{collections::HashMap, collections::HashSet, path::PathBuf, sync::Arc};
 
 use ::models::{
-    Card, CardID, CardPrices, CollectorNumber, Set, SetCode,
+    Card, CardID, CollectorNumber, Set, SetCode,
     filters::{CardSearchFilters, UNIQUE_PRINTS, UniqueMode},
 };
 use models::SqlPokemonCard;
@@ -40,7 +40,8 @@ use tokio::sync::Mutex;
 
 use tracing::info;
 
-use crate::systems::tcgcsv::{self, PricesDb};
+use crate::prices::{PriceSource, TcgCsvPriceSource};
+use crate::systems::tcgcsv::PricesDb;
 use crate::systems::sql_helpers::{
     sql_limit_offset, sql_pair_placeholders, sql_placeholders, sql_sort_dir,
 };
@@ -56,17 +57,24 @@ impl NamedRetrievalSystem for PokemonSQLiteRetrievalSystem {
 pub struct PokemonSQLiteRetrievalSystem {
     connection: Arc<tokio::sync::Mutex<Connection>>,
     pub(super) _db_path: String,
-    prices: PricesDb,
+    /// TCGplayer's prices from TCGCSV (see `crate::prices`).
+    price_sources: Vec<PriceSource>,
 }
 
 impl PokemonSQLiteRetrievalSystem {
     pub fn new(db_path: Option<String>, prices_db_path: Option<String>) -> eyre::Result<Self> {
         let path = db_path.unwrap_or_else(|| "../data/pokemon.db".to_string());
-        let conn = Connection::open(path.clone())?;
+        let connection = Arc::new(Mutex::new(Connection::open(path.clone())?));
+        let tcgcsv = TcgCsvPriceSource::new(
+            &prices::POKEMON,
+            prices::POKEMON_PRICES_FILE,
+            PricesDb::new(prices_db_path)?,
+            Some(connection.clone()),
+        );
         Ok(Self {
-            connection: Arc::new(Mutex::new(conn)),
+            connection,
             _db_path: path,
-            prices: PricesDb::new(prices_db_path)?,
+            price_sources: vec![tcgcsv.into()],
         })
     }
 }
@@ -348,53 +356,8 @@ impl RetrievalSystemTrait for PokemonSQLiteRetrievalSystem {
             .collect())
     }
 
-    async fn get_card_prices(&self, uuid: &str) -> eyre::Result<Option<CardPrices>> {
-        Ok(self
-            .get_bulk_card_prices(vec![uuid.to_string()])
-            .await?
-            .remove(uuid))
-    }
-
-    async fn get_bulk_card_prices(
-        &self,
-        uuids: Vec<String>,
-    ) -> eyre::Result<HashMap<String, CardPrices>> {
-        if uuids.is_empty() || self.prices.path().is_none() {
-            return Ok(HashMap::new());
-        }
-        // Prices are keyed by TCGplayer product id; several cards can share one.
-        let products: Vec<(String, i64)> = {
-            let conn = self.connection.lock().await;
-            let mut stmt = conn.prepare(&format!(
-                "SELECT cardId, idTCGP FROM cards WHERE idTCGP > 0 AND cardId IN ({})",
-                sql_placeholders(uuids.len())
-            ))?;
-            stmt.query_map(rusqlite::params_from_iter(uuids.iter()), |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?
-            .collect::<Result<_, _>>()?
-        };
-        if products.is_empty() {
-            return Ok(HashMap::new());
-        }
-        Ok(self
-            .prices
-            .with(|conn| tcgcsv::card_prices(conn, products, &prices::POKEMON.printings))
-            .await?
-            .unwrap_or_default())
-    }
-
-    async fn update_prices(&self) -> eyre::Result<bool> {
-        let Some(prices_path) = self.prices.path() else {
-            return Ok(false);
-        };
-        prices::download_pokemon_prices(prices_path).await?;
-        self.prices.reset().await;
-        Ok(true)
-    }
-
-    async fn reset_prices(&self) {
-        self.prices.reset().await;
+    fn price_sources(&self) -> &[PriceSource] {
+        &self.price_sources
     }
 
     async fn update_backend(&self) -> eyre::Result<bool> {

@@ -45,30 +45,63 @@ struct UnitPrices {
     currency: String,
 }
 
-/// Retailer whose prices a card is valued at: "raw" (Pokemon), else — among
-/// retailers listing it in `preferred_currency`, or all of them when none do —
-/// cardmarket, else the one with the cheapest listing (ties broken by name, so
-/// the choice never depends on HashMap order). Mirrored by
-/// `preferredRetailer` in the webui so list prices match collection totals.
+/// How the server picks the retailer a card is valued at (see
+/// `preferred_retailer`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PricePreference {
+    /// `ServerConfig::preferred_currency`.
+    pub currency: String,
+    /// `ServerConfig::price_source_priority`: retailers to try first, best first.
+    pub priority: Vec<String>,
+}
+
+impl PricePreference {
+    pub(crate) async fn current(state: &GathersState) -> Self {
+        let guard = state.0.lock().await;
+        Self {
+            currency: guard.preferred_currency.clone(),
+            priority: guard.price_source_priority.clone(),
+        }
+    }
+}
+
+/// Retailer whose prices a card is valued at: the first retailer in
+/// `pref.priority` (compared ignoring case) that lists the card; when none
+/// does, "raw" (Pokemon), else — among retailers listing it in
+/// `pref.currency`, or all of them when none do — cardmarket, else the one
+/// with the cheapest listing (ties broken by name, so the choice never
+/// depends on HashMap order). Mirrored by `preferredRetailer` in the webui so
+/// list prices match collection totals.
 fn preferred_retailer<'a>(
     prices: &'a models::CardPrices,
-    preferred_currency: &str,
+    pref: &PricePreference,
 ) -> Option<(&'a String, &'a models::RetailerPrices)> {
+    let listed: Vec<(&String, &models::RetailerPrices)> = prices
+        .paper
+        .iter()
+        .filter(|(_, rp)| rp.normal.is_some() || rp.foil.is_some())
+        .collect();
+    let preferred = pref.priority.iter().find_map(|wanted| {
+        listed
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(wanted))
+            // An exact match wins should two keys differ only by case.
+            .min_by_key(|(k, _)| *k != wanted)
+            .copied()
+    });
+    if preferred.is_some() {
+        return preferred;
+    }
     if let Some(raw) = prices.paper.get_key_value("raw") {
         return Some(raw);
     }
     let cheapest = |rp: &models::RetailerPrices| {
         rp.normal.into_iter().chain(rp.foil).fold(f64::INFINITY, f64::min)
     };
-    let listed: Vec<(&String, &models::RetailerPrices)> = prices
-        .paper
-        .iter()
-        .filter(|(_, rp)| rp.normal.is_some() || rp.foil.is_some())
-        .collect();
     let in_preferred: Vec<_> = listed
         .iter()
         .copied()
-        .filter(|(_, rp)| rp.currency == preferred_currency)
+        .filter(|(_, rp)| rp.currency == pref.currency)
         .collect();
     let candidates = if in_preferred.is_empty() { listed } else { in_preferred };
     candidates
@@ -82,8 +115,8 @@ fn preferred_retailer<'a>(
         .copied()
 }
 
-fn preferred_unit_prices(prices: &models::CardPrices, preferred_currency: &str) -> Option<UnitPrices> {
-    let (_, rp) = preferred_retailer(prices, preferred_currency)?;
+fn preferred_unit_prices(prices: &models::CardPrices, pref: &PricePreference) -> Option<UnitPrices> {
+    let (_, rp) = preferred_retailer(prices, pref)?;
     Some(UnitPrices {
         normal: rp.normal.or(rp.foil).unwrap_or(0.0),
         foil: rp.foil.or(rp.normal).unwrap_or(0.0),
@@ -323,7 +356,7 @@ async fn lookup_unit_prices(
     ids_by_provider: HashMap<String, Vec<String>>,
 ) -> (HashMap<String, UnitPrices>, HashMap<String, String>) {
     let retrieval_systems = clone_retrieval_systems_by_name(state).await;
-    let preferred_currency = state.0.lock().await.preferred_currency.clone();
+    let pref = PricePreference::current(state).await;
     let mut unit_prices = HashMap::new();
     let mut retailers = HashMap::new();
     for (provider, mut ids) in ids_by_provider {
@@ -332,8 +365,8 @@ async fn lookup_unit_prices(
         ids.dedup();
         let Ok(prices_map) = retrieval.get_bulk_card_prices(ids).await else { continue };
         for (uuid, prices) in &prices_map {
-            if let Some((retailer, _)) = preferred_retailer(prices, &preferred_currency)
-                && let Some(unit) = preferred_unit_prices(prices, &preferred_currency)
+            if let Some((retailer, _)) = preferred_retailer(prices, &pref)
+                && let Some(unit) = preferred_unit_prices(prices, &pref)
             {
                 retailers.insert(uuid.clone(), retailer.clone());
                 unit_prices.insert(uuid.clone(), unit);
@@ -2536,7 +2569,7 @@ mod value_breakdown_tests {
             ]),
         };
 
-        assert_eq!(preferred_unit_prices(&prices, "EUR"), Some(usd(7.76, 7.76)));
+        assert_eq!(preferred_unit_prices(&prices, &pref("EUR", &[])), Some(usd(7.76, 7.76)));
     }
 
     #[test]
@@ -2555,11 +2588,49 @@ mod value_breakdown_tests {
             ]),
         };
 
-        assert_eq!(preferred_unit_prices(&prices, "EUR"), Some(priced(0.8, 2.0, "EUR")));
+        assert_eq!(preferred_unit_prices(&prices, &pref("EUR", &[])), Some(priced(0.8, 2.0, "EUR")));
         // USD preferred: the USD retailer wins over cardmarket.
-        assert_eq!(preferred_unit_prices(&prices, "USD"), Some(usd(1.0, 1.0)));
+        assert_eq!(preferred_unit_prices(&prices, &pref("USD", &[])), Some(usd(1.0, 1.0)));
         // A currency nobody lists in falls back to cardmarket.
-        assert_eq!(preferred_unit_prices(&prices, "GBP"), Some(priced(0.8, 2.0, "EUR")));
+        assert_eq!(preferred_unit_prices(&prices, &pref("GBP", &[])), Some(priced(0.8, 2.0, "EUR")));
+    }
+
+    fn pref(currency: &str, priority: &[&str]) -> PricePreference {
+        PricePreference {
+            currency: currency.to_string(),
+            priority: priority.iter().map(|p| p.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn preferred_retailer_follows_the_priority_list_down_to_the_first_listed() {
+        let rp = |normal: Option<f64>, currency: &str| models::RetailerPrices {
+            normal,
+            foil: None,
+            currency: currency.to_string(),
+            date: None,
+        };
+        let prices = models::CardPrices {
+            uuid: "a".to_string(),
+            paper: HashMap::from([
+                ("cardmarket".to_string(), rp(Some(0.8), "EUR")),
+                ("tcgplayer".to_string(), rp(Some(1.0), "USD")),
+                ("cardkingdom".to_string(), rp(None, "USD")),
+                ("cardsphere".to_string(), rp(Some(1.2), "USD")),
+            ]),
+        };
+        let chosen = |currency: &str, priority: &[&str]| {
+            preferred_retailer(&prices, &pref(currency, priority)).map(|(k, _)| k.as_str())
+        };
+
+        assert_eq!(chosen("EUR", &["tcgplayer", "cardmarket"]), Some("tcgplayer"));
+        // Missing, or listed without a price: on to the next choice.
+        assert_eq!(chosen("EUR", &["manapool", "cardkingdom", "cardsphere"]), Some("cardsphere"));
+        // Case doesn't matter.
+        assert_eq!(chosen("EUR", &["TCGplayer"]), Some("tcgplayer"));
+        // None of them: the automatic choice.
+        assert_eq!(chosen("EUR", &["manapool"]), Some("cardmarket"));
+        assert_eq!(chosen("USD", &[]), Some("tcgplayer"));
     }
 }
 

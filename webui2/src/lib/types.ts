@@ -282,6 +282,7 @@ export function toggleInList(list: string[], value: string): string[] {
 export type ValueBreakdown = components['schemas']['CollectionValueBreakdown'];
 export type Settings = components['schemas']['ServerConfig'];
 export type EnvOverride = components['schemas']['EnvOverride'];
+export type PriceSourceOption = components['schemas']['PriceSourceOption'];
 export type PluginConfig = components['schemas']['PluginConfig'];
 export type System = components['schemas']['Systems'];
 

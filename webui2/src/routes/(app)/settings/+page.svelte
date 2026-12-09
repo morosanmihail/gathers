@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
-	import { saveSettings, triggerUpdate, restartServer, invalidateSystemInfo, getEnvOverrides, restoreBackup, BACKUP_URL } from '$lib/api';
+	import { saveSettings, triggerUpdate, restartServer, invalidateSystemInfo, getEnvOverrides, getPriceSources, restoreBackup, BACKUP_URL } from '$lib/api';
 	import { app } from '$lib/state.svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-	import type { EnvOverride, PluginConfig, Settings, System } from '$lib/types';
+	import type { EnvOverride, PluginConfig, PriceSourceOption, Settings, System } from '$lib/types';
+	import { retailerLabel } from '$lib/format';
 	import { currencyPrefs, setConvertTotals, PREFERRED_CURRENCY_OPTIONS } from '$lib/currency.svelte';
 
 	let config = $state<Settings | null>(null);
@@ -14,6 +15,43 @@
 	let confirmRestart = $state(false);
 	// Keyed by server.toml field name.
 	let envOverrides = $state<Record<string, EnvOverride>>({});
+	// Retailers the running systems' price sources list; what the priority
+	// list can rank.
+	let priceSources = $state<PriceSourceOption[]>([]);
+	let addPriceSource = $state('');
+
+	// Short game names for `NamedRetrievalSystem::name()`s.
+	const SYSTEM_SHORT_LABELS: Record<string, string> = {
+		MagicSQLite: 'MTG',
+		Scryfall: 'MTG',
+		RiftboundSQLite: 'Riftbound',
+		PokemonSQLite: 'Pokémon',
+	};
+
+	const priority = $derived(config?.price_source_priority ?? []);
+	const unrankedPriceSources = $derived(
+		priceSources.filter(o => !priority.some(p => p.toLowerCase() === o.key.toLowerCase()))
+	);
+
+	function priceSourceGames(key: string): string | null {
+		const option = priceSources.find(o => o.key.toLowerCase() === key.toLowerCase());
+		if (!option) return null;
+		return [...new Set(option.systems.map(s => SYSTEM_SHORT_LABELS[s] ?? s))].join(', ');
+	}
+
+	function setPriority(list: string[]) {
+		if (!config) return;
+		config = { ...config, price_source_priority: list };
+		queueSave();
+	}
+
+	function movePriceSource(index: number, delta: number) {
+		const list = [...priority];
+		const target = index + delta;
+		if (target < 0 || target >= list.length) return;
+		[list[index], list[target]] = [list[target], list[index]];
+		setPriority(list);
+	}
 
 	// Set by the server when a save changed something that only applies after
 	// a restart; the restart itself clears it.
@@ -107,6 +145,9 @@
 		// Only a hint, so the page works without it.
 		getEnvOverrides()
 			.then((list) => { envOverrides = Object.fromEntries(list.map((o) => [o.field, o])); })
+			.catch(() => {});
+		getPriceSources()
+			.then((list) => { priceSources = list; })
 			.catch(() => {});
 	});
 
@@ -543,6 +584,41 @@
 								</select>
 								<div style="font-size: 0.8rem; color: var(--text2); margin-top: 4px;">Prices in this currency are used first for cards and collection totals; others are used only when a card has none.</div>
 							</div>
+							<div>
+								<div class="field-label" id="settings-price-sources">Price sources</div>
+								{#if priority.length}
+									<ol class="price-source-list" aria-labelledby="settings-price-sources">
+										{#each priority as key, i (key)}
+											{@const games = priceSourceGames(key)}
+											<li class="price-source-row">
+												<span class="price-source-rank">{i + 1}.</span>
+												<span class="price-source-name">
+													{retailerLabel(key)}
+													<span class="price-source-games">{games ?? 'not offered by the active systems'}</span>
+												</span>
+												<button class="btn btn-sm" aria-label="Move {retailerLabel(key)} up" disabled={i === 0} onclick={() => movePriceSource(i, -1)}>↑</button>
+												<button class="btn btn-sm" aria-label="Move {retailerLabel(key)} down" disabled={i === priority.length - 1} onclick={() => movePriceSource(i, 1)}>↓</button>
+												<button class="btn btn-sm" aria-label="Remove {retailerLabel(key)}" onclick={() => setPriority(priority.filter((_, j) => j !== i))}>✕</button>
+											</li>
+										{/each}
+									</ol>
+								{/if}
+								{#if unrankedPriceSources.length}
+									<div style="display: flex; gap: 8px; align-items: center; margin-top: 6px;">
+										<select class="input" style="max-width: 260px;" aria-label="Price source to add" bind:value={addPriceSource}>
+											<option value="">Add a price source…</option>
+											{#each unrankedPriceSources as option (option.key)}
+												<option value={option.key}>{retailerLabel(option.key)} ({priceSourceGames(option.key)})</option>
+											{/each}
+										</select>
+										<button class="btn btn-sm" disabled={!addPriceSource}
+											onclick={() => { if (addPriceSource) { setPriority([...priority, addPriceSource]); addPriceSource = ''; } }}>
+											Add
+										</button>
+									</div>
+								{/if}
+								<div style="font-size: 0.8rem; color: var(--text2); margin-top: 4px;">Each card is valued at the first source in this list that has a price for it. When none does{priority.length ? '' : ' (or the list is empty)'}, the server picks one, preferring the currency above.</div>
+							</div>
 							<!-- Per-browser preference (cookie), not part of server.toml. -->
 							<label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
 								<input type="checkbox" checked={currencyPrefs.convertTotals}
@@ -679,6 +755,38 @@
 		display: flex;
 		flex-direction: column;
 		gap: 6px;
+	}
+
+	.price-source-list {
+		list-style: none;
+		margin: 4px 0 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+
+	.price-source-row {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.price-source-rank {
+		width: 1.6em;
+		color: var(--text2);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.price-source-name {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.price-source-games {
+		margin-left: 6px;
+		font-size: 0.75rem;
+		color: var(--text2);
 	}
 
 	.restart-banner {

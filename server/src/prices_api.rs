@@ -196,6 +196,7 @@ mod tests {
             true,
             true,
             "USD".to_string(),
+            Vec::new(),
         )
         .unwrap();
         let retrieval = Arc::new(Mutex::new(state));

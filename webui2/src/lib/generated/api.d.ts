@@ -2492,6 +2492,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/price_sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PriceSourceOption"][];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/plugins": {
         parameters: {
             query?: never;
@@ -3536,6 +3570,17 @@ export interface components {
             /** @description Recorded prices, oldest first: one per retailer and finish per day. */
             entries: components["schemas"]["PriceHistoryEntry"][];
         };
+        PriceSourceOption: {
+            /**
+             * @description What `ServerConfig::price_source_priority` names it by: the key its
+             *     prices are listed under in `CardPrices::paper`, e.g. `cardmarket`.
+             */
+            key: string;
+            /** @description Ids of the price sources listing it, e.g. `mtgjson` or `tcgcsv`. */
+            sources: string[];
+            /** @description Active systems it prices cards for (`NamedRetrievalSystem::name()`). */
+            systems: string[];
+        };
         /**
          * @description A page of full card data for a shareable, read-only collection view.
          *     Each entry in `cards` merges the collection entry (quantity, provider, ...)
@@ -3679,6 +3724,15 @@ export interface components {
              * @default false
              */
             price_history_enabled: boolean;
+            /**
+             * @description Retailers a card's price is taken from, best first: keys of
+             *     `CardPrices::paper` such as `cardmarket` or `tcgplayer` (see
+             *     `/api/settings/price_sources`). A card is valued at the first one
+             *     that lists it; when none does (or the list is empty) the server picks
+             *     one, preferring `preferred_currency`.
+             * @default []
+             */
+            price_source_priority: string[];
             /** @default true */
             pricing_enabled: boolean;
             riftbound_db_path?: string | null;
@@ -3729,6 +3783,11 @@ export interface components {
              *     database couldn't be opened.
              */
             price_history_enabled: boolean;
+            /**
+             * @description Retailers (keys of `CardPrices::paper`) a card is preferably valued
+             *     at, best first (see `ServerConfig::price_source_priority`).
+             */
+            price_source_priority: string[];
             /** @description Whether pricing support is enabled (market prices, purchase history, etc.). */
             pricing_enabled: boolean;
             /**
