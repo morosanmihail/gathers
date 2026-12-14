@@ -20,8 +20,9 @@
 		renameCollection, deleteCollection, setCollectionKind, invalidateCache
 	} from '$lib/api';
 	import { app, artZoomStyle } from '$lib/state.svelte';
-	import { deckRowKey, deckSlots, finishLabel, isDeck } from '$lib/types';
+	import { deckRowKey, deckSlots, deckSorts, finishLabel, isDeck, sortDeckCards } from '$lib/types';
 	import type {
+		DeckSort,
 		CardAvailability,
 		DeckBoard as DeckBoardInfo,
 		DeckCard,
@@ -53,9 +54,18 @@
 
 	// Browsers don't reliably scroll the window during a drag, so a long deck would leave the
 	// other boards out of reach. Near the top or bottom edge, scroll at a speed that grows the
-	// closer the pointer gets. The top edge starts below the sticky header, which covers the page.
+	// closer the pointer gets. The top edge starts below the sticky header and toolbar, which
+	// cover the page. Drawing a selection box scrolls the same way.
 	const EDGE = 80;
 	const MAX_SPEED = 24;
+	function edgeSpeed(y: number): number {
+		const top = (document.querySelector('.deck-toolbar') ?? document.querySelector('.main-header'))
+			?.getBoundingClientRect().bottom ?? 0;
+		const bottom = window.innerHeight;
+		if (y < top + EDGE) return -MAX_SPEED * Math.min(1, (top + EDGE - y) / EDGE);
+		if (y > bottom - EDGE) return MAX_SPEED * Math.min(1, (y - (bottom - EDGE)) / EDGE);
+		return 0;
+	}
 	$effect(() => {
 		if (!dragged) return;
 		let y: number | null = null;
@@ -66,11 +76,7 @@
 		const stop = () => { dragged = null; };
 		const tick = () => {
 			if (y !== null) {
-				const top = document.querySelector('.main-header')?.getBoundingClientRect().bottom ?? 0;
-				const bottom = window.innerHeight;
-				let speed = 0;
-				if (y < top + EDGE) speed = -MAX_SPEED * Math.min(1, (top + EDGE - y) / EDGE);
-				else if (y > bottom - EDGE) speed = MAX_SPEED * Math.min(1, (y - (bottom - EDGE)) / EDGE);
+				const speed = edgeSpeed(y);
 				if (speed) window.scrollBy(0, speed);
 			}
 			frame = requestAnimationFrame(tick);
@@ -89,6 +95,178 @@
 			document.removeEventListener('dragend', stop);
 		};
 	});
+	// ── selection ────────────────────────────────────────────────────────────
+	//
+	// Rows picked for a bulk move, by `deckRowKey`. Drawn with a box: dragging from anywhere
+	// between the cards, or Shift-dragging from on one (a plain drag from a card moves it between
+	// boards). Ctrl/Cmd-click toggles one card; Shift or Ctrl/Cmd while drawing adds to what's
+	// already picked rather than starting over.
+	let selected = $state<Set<string>>(new Set());
+	// A row that's gone (deleted, or moved and so re-keyed) can't stay picked
+	const selectedCards = $derived(cards.filter((c) => selected.has(deckRowKey(c))));
+	let selectMoveTo = $state('');
+
+	/** The box being drawn, in viewport coordinates; null when there isn't one. */
+	let marquee = $state<{ x: number; y: number; w: number; h: number } | null>(null);
+	let boardsEl = $state<HTMLElement | null>(null);
+	// Set when a box has just been drawn, so the click that ends it doesn't also open a card
+	let swallowClick = false;
+	// Below this many pixels of movement a press is a click, not a box
+	const MARQUEE_THRESHOLD = 4;
+
+	function startMarquee(e: PointerEvent) {
+		if (e.button !== 0 || e.pointerType === 'touch') return;
+		const target = e.target as HTMLElement;
+		// Controls keep their own behaviour, and a plain press on a card is a drag or a click
+		if (target.closest('button, select, input, textarea, a, label, [role="checkbox"]')) return;
+		const onCard = !!target.closest('[data-deck-key]');
+		if (onCard && !e.shiftKey) return;
+		if (!onCard) e.preventDefault(); // no text selection while drawing
+
+		const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+		const base = additive ? new Set(selected) : new Set<string>();
+		// The anchor is in page coordinates, so it stays put while the window scrolls
+		const startX = e.clientX + window.scrollX;
+		const startY = e.clientY + window.scrollY;
+		let x = e.clientX, y = e.clientY;
+		let moved = false;
+		let frame = 0;
+		// Shift-dragging over a list row would otherwise select its text as well
+		document.documentElement.classList.add('deck-selecting');
+
+		const update = () => {
+			const ax = startX - window.scrollX, ay = startY - window.scrollY;
+			const left = Math.min(ax, x), top = Math.min(ay, y);
+			const right = Math.max(ax, x), bottom = Math.max(ay, y);
+			marquee = { x: left, y: top, w: right - left, h: bottom - top };
+			const next = new Set(base);
+			for (const el of boardsEl?.querySelectorAll<HTMLElement>('[data-deck-key]') ?? []) {
+				const r = el.getBoundingClientRect();
+				if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom) {
+					next.add(el.dataset.deckKey!);
+				}
+			}
+			selected = next;
+		};
+		const move = (ev: PointerEvent) => {
+			x = ev.clientX;
+			y = ev.clientY;
+			if (!moved && Math.hypot(x - e.clientX, y - e.clientY) < MARQUEE_THRESHOLD) return;
+			if (!moved) {
+				moved = true;
+				frame = requestAnimationFrame(tick);
+			}
+			update();
+		};
+		// Keeps scrolling, and the box growing with it, while the pointer rests near an edge
+		const tick = () => {
+			const speed = edgeSpeed(y);
+			if (speed) {
+				window.scrollBy(0, speed);
+				update();
+			}
+			frame = requestAnimationFrame(tick);
+		};
+		const end = () => {
+			cancelAnimationFrame(frame);
+			window.removeEventListener('pointermove', move);
+			window.removeEventListener('pointerup', end);
+			window.removeEventListener('pointercancel', end);
+			marquee = null;
+			document.documentElement.classList.remove('deck-selecting');
+			if (moved) {
+				swallowClick = true;
+				// The click, if there is one, comes straight after pointerup
+				setTimeout(() => (swallowClick = false), 0);
+			} else if (!onCard && !additive) {
+				// A plain click on empty space lets go of the selection
+				selected = new Set();
+			}
+		};
+		window.addEventListener('pointermove', move);
+		window.addEventListener('pointerup', end);
+		window.addEventListener('pointercancel', end);
+	}
+
+	// Capture phase, so it gets there before a card's own click opens its details
+	function selectionClick(e: MouseEvent) {
+		if (swallowClick) {
+			swallowClick = false;
+			e.stopPropagation();
+			e.preventDefault();
+			return;
+		}
+		if (!(e.ctrlKey || e.metaKey)) return;
+		const target = e.target as HTMLElement;
+		if (target.closest('button, select, input, textarea, a, [role="checkbox"]')) return;
+		const key = target.closest<HTMLElement>('[data-deck-key]')?.dataset.deckKey;
+		if (!key) return;
+		e.stopPropagation();
+		e.preventDefault();
+		const next = new Set(selected);
+		if (next.has(key)) next.delete(key);
+		else next.add(key);
+		selected = next;
+	}
+
+	// Dragging a selected card takes the whole selection with it; dragging any other card takes
+	// only that one, and leaves the selection as it was
+	const dragGroup = $derived(
+		!dragged ? []
+			: selected.has(deckRowKey(dragged)) && selectedCards.length > 1 ? selectedCards
+			: [dragged]
+	);
+
+	function dropCards(card: DeckCard, toBoard: string) {
+		if (selected.has(deckRowKey(card)) && selectedCards.length > 1) moveSelected(toBoard);
+		else moveRow(card, toBoard);
+	}
+
+	/** Moves every picked row, Have and Want alike, to `toBoard`. */
+	async function moveSelected(toBoard: string) {
+		const rows = selectedCards.filter((c) => (c.board ?? '') !== toBoard);
+		if (rows.length === 0) return;
+		actionError = '';
+		try {
+			// One at a time: two rows of the same card and finish merge into one on the
+			// destination board, and concurrent writes to that row would race
+			await app.withOp(`Moving ${rows.length} card${rows.length === 1 ? '' : 's'} to ${toBoard}`, async () => {
+				for (const card of rows) {
+					await moveDeckCard(
+						deckId, card.id, card.finish ?? '', card.board ?? '', toBoard,
+						card.quantity ?? 0, card.wantQuantity ?? 0
+					);
+				}
+			});
+			selected = new Set();
+		} catch (e) {
+			console.error('[gathers] deck bulk move failed:', e);
+			actionError = `Couldn't move every selected card. ${e}`;
+		} finally {
+			// Even a partial failure has moved some, so the list is reloaded either way
+			cards = await getDeckCards(deckId);
+		}
+	}
+
+	// A different deck starts with nothing picked
+	$effect(() => {
+		deckId;
+		selected = new Set();
+	});
+
+	// The toolbar sticks under the site header, whose height changes with the window width (it
+	// wraps on a phone), so it's measured rather than assumed. The art panel then sticks under both.
+	let headerHeight = $state(0);
+	let toolbarHeight = $state(0);
+	$effect(() => {
+		const header = document.querySelector<HTMLElement>('.main-header');
+		if (!header) return;
+		const observer = new ResizeObserver(() => (headerHeight = header.offsetHeight));
+		observer.observe(header);
+		headerHeight = header.offsetHeight;
+		return () => observer.disconnect();
+	});
+
 	// Art view's side panel: the last hovered row across every board.
 	let hoveredKey = $state<string | null>(null);
 	const hovered = $derived(cards.find((c) => deckRowKey(c) === hoveredKey) ?? cards[0] ?? null);
@@ -127,6 +305,25 @@
 	let confirmBoardDelete = $state<string | null>(null);
 	let confirmConvert = $state(false);
 	let shareOpen = $state(false);
+
+	// How each board is ordered, and whether banned cards and Game Changers stand out. Both are
+	// how this browser likes to look at decks rather than part of any one deck, so they persist
+	// across decks.
+	function stored(key: string): string | null {
+		try { return localStorage.getItem(key); } catch { return null; }
+	}
+	function store(key: string, value: string) {
+		try { localStorage.setItem(key, value); } catch { /* not persisted */ }
+	}
+	let deckSort = $state<DeckSort>(
+		deckSorts.find((s) => s.value === stored('gathers-deck-sort'))?.value ?? 'added'
+	);
+	let highlightFlags = $state(stored('gathers-deck-highlight') === '1');
+	$effect(() => store('gathers-deck-sort', deckSort));
+	$effect(() => store('gathers-deck-highlight', highlightFlags ? '1' : '0'));
+	// Only MTG has legalities and a Game Changers list, so the toggle is offered only for a
+	// deck with something it could flag
+	const hasLegalities = $derived(cards.some((c) => c.legalities || c.isGameChanger !== undefined));
 
 	// The server owns both the names and the order, so these are its answer rather than something
 	// derived from the rows: an empty board is still a board, and the user can reorder them.
@@ -433,12 +630,26 @@
 	}
 </script>
 
+<svelte:window
+	onkeydown={(e) => {
+		// Escape lets go of the selection, unless a dialog or field is what it's meant for
+		if (e.key === 'Escape' && selected.size > 0 && !searchOpen && !detailCard
+			&& !(e.target as HTMLElement).closest?.('input, textarea, select')) {
+			selected = new Set();
+		}
+	}}
+/>
+
 <svelte:head>
 	<title>{deckId} - gatheRs</title>
 </svelte:head>
 
 <div>
-	<div class="toolbar">
+	<div
+		class="toolbar deck-toolbar"
+		style="top: {headerHeight}px;"
+		bind:offsetHeight={toolbarHeight}
+	>
 		<button class="btn" onclick={() => (searchOpen = !searchOpen)}>
 			{searchOpen ? 'Close search' : 'Search & add'}
 		</button>
@@ -450,6 +661,22 @@
 				{/each}
 			</select>
 		</label>
+
+		<label class="deck-add-board">
+			Sort
+			<select class="select" bind:value={deckSort}>
+				{#each deckSorts as s (s.value)}
+					<option value={s.value}>{s.label}</option>
+				{/each}
+			</select>
+		</label>
+
+		{#if hasLegalities}
+			<label class="deck-built-toggle" title="Outline cards banned in any format, and cards on the Commander Game Changers list">
+				<input type="checkbox" bind:checked={highlightFlags} />
+				Highlight banned &amp; Game Changers
+			</label>
+		{/if}
 
 		<button class="btn" onclick={() => (managingBoards = !managingBoards)}>
 			{managingBoards ? 'Done with boards' : 'Edit boards'}
@@ -525,6 +752,40 @@
 
 		{#if app.viewMode === 'art'}
 			<ArtZoomSlider />
+		{/if}
+
+		{#if cards.length > 0}
+			<!-- Its own line, and there even with nothing selected: if it appeared with the first
+			     selected card, the page under a half-drawn box would jump down by its height -->
+			<div class="deck-selection-bar" role="toolbar" aria-label="Selected cards">
+				{#if selectedCards.length > 0}
+					<span class="selection-badge">{selectedCards.length} selected</span>
+					<label class="deck-add-board">
+						Move to
+						<select
+							class="select"
+							bind:value={selectMoveTo}
+							onchange={() => {
+								const target = selectMoveTo;
+								selectMoveTo = '';
+								if (target) moveSelected(target);
+							}}
+						>
+							<option value="">Board…</option>
+							{#each boards as b (b)}
+								<option value={b} disabled={selectedCards.every((c) => (c.board ?? '') === b)}>{b}</option>
+							{/each}
+						</select>
+					</label>
+					<button class="btn btn-sm" onclick={() => (selected = new Set(cards.map(deckRowKey)))}>Select all</button>
+					<button class="btn btn-sm btn-ghost" onclick={() => (selected = new Set())}>Clear</button>
+				{:else}
+					<span class="deck-selection-hint">
+						Drag across cards to select them (Shift-drag when starting on a card); Ctrl-click adds or removes one
+					</span>
+					<button class="btn btn-sm btn-ghost" onclick={() => (selected = new Set(cards.map(deckRowKey)))}>Select all</button>
+				{/if}
+			</div>
 		{/if}
 	</div>
 
@@ -651,13 +912,24 @@
 			<div class="empty-state-text">No cards in this deck yet. Use Search &amp; add above.</div>
 		</div>
 	{:else}
-		<div class:art-view={app.viewMode === 'art'} style={app.viewMode === 'art' ? artZoomStyle() : undefined}>
-			<div class="deck-boards">
+		<div
+			class:art-view={app.viewMode === 'art'}
+			style="--sticky-top: {headerHeight + toolbarHeight}px; {app.viewMode === 'art' ? artZoomStyle() : ''}"
+		>
+			<!-- svelte-ignore a11y_no_static_element_interactions -->
+			<div
+				class="deck-boards"
+				bind:this={boardsEl}
+				onpointerdown={startMarquee}
+				onclickcapture={selectionClick}
+			>
 				{#each boards as board (board)}
 					<DeckBoard
 						deck={deckId}
 						{board}
-						cards={cardsOn(board)}
+						cards={sortDeckCards(cardsOn(board), deckSort)}
+						highlight={highlightFlags}
+						{selected}
 						{availability}
 						{boards}
 						{collections}
@@ -668,8 +940,10 @@
 						onhover={(c) => (hoveredKey = deckRowKey(c))}
 						activeKey={hovered ? deckRowKey(hovered) : null}
 						dragging={dragged}
+						{dragGroup}
+						selectionSize={selectedCards.length}
 						ondragcard={(c) => (dragged = c)}
-						ondropcard={moveRow}
+						ondropcard={dropCards}
 					/>
 				{/each}
 			</div>
@@ -718,6 +992,13 @@
 		</div>
 	{/if}
 </div>
+
+{#if marquee}
+	<div
+		class="deck-marquee"
+		style="left: {marquee.x}px; top: {marquee.y}px; width: {marquee.w}px; height: {marquee.h}px;"
+	></div>
+{/if}
 
 {#if searchOpen}
 	<SearchModal

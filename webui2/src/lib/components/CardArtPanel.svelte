@@ -66,9 +66,10 @@
 
 <style>
 	.art-panel {
+		/* A page with its own sticky bar under the header (the deck page) moves this down */
 		position: sticky;
-		top: 94px;
-		max-height: calc(100vh - 94px);
+		top: var(--sticky-top, 94px);
+		max-height: calc(100vh - var(--sticky-top, 94px));
 		overflow-y: auto;
 		padding: 20px;
 		border-left: 1px solid var(--border);

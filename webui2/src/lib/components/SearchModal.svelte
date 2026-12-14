@@ -34,6 +34,7 @@
 	let viewMode = $state<ViewMode>('grid');
 	let prices = $state<Record<string, CardPrices>>({});
 	let detailCard = $state<AnyCard | null>(null);
+	let resultsPane = $state<HTMLElement | null>(null);
 
 	$effect(() => {
 		if (!activeSystem && app.systems.length > 0) activeSystem = app.systems[0];
@@ -70,6 +71,9 @@
 				return;
 			}
 			results = data;
+			// The results scroll apart from the page, so a new page has to bring its own pane
+			// back to the top
+			resultsPane?.scrollTo({ top: 0 });
 			total = data.length < PAGE_SIZE ? (p - 1) * PAGE_SIZE + data.length : p * PAGE_SIZE + 1;
 			searched = true;
 
@@ -181,20 +185,24 @@
 			{/if}
 		</div>
 		{/if}
+		<!-- The form and the results scroll on their own, so paging through results never carries
+		     the form out of reach, and a long form never pushes the results down -->
 		<div class="modal-body search-modal-body">
-			<SearchPanel
-				{filters}
-				onfilters={(f) => filters = f}
-				onsubmit={() => doSearch(1)}
-				systems={app.systems}
-				plugins={app.plugins}
-				{activeSystem}
-				onSystemChange={handleSystemChange}
-				onUniqueChange={() => { if (searched) doSearch(1); }}
-				compact
-			/>
+			<div class="search-modal-form">
+				<SearchPanel
+					{filters}
+					onfilters={(f) => filters = f}
+					onsubmit={() => doSearch(1)}
+					systems={app.systems}
+					plugins={app.plugins}
+					{activeSystem}
+					onSystemChange={handleSystemChange}
+					onUniqueChange={() => { if (searched) doSearch(1); }}
+					compact
+				/>
+			</div>
 
-			<div>
+			<div class="search-modal-results" bind:this={resultsPane}>
 				{#if toast}
 					<div class="toast success" style="margin-bottom: 12px;">{toast}</div>
 				{/if}
@@ -266,12 +274,35 @@
 		white-space: nowrap;
 	}
 
+	/* Sized to the viewport, so the two columns below can scroll inside it rather than the
+	   overlay scrolling the whole modal */
+	.search-modal {
+		display: flex;
+		flex-direction: column;
+		height: calc(100vh - 80px);
+		height: calc(100dvh - 80px);
+	}
+
 	.search-modal-body {
 		display: grid;
 		grid-template-columns: 280px 1fr;
 		gap: 20px;
-		align-items: start;
+		flex: 1;
+		min-height: 0;
+		padding-top: 0;
+		padding-bottom: 0;
 	}
+
+	.search-modal-form,
+	.search-modal-results {
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		padding: 20px 0;
+	}
+
+	/* Room for the scrollbar, so it doesn't sit on top of the fields */
+	.search-modal-form { padding-right: 8px; }
 
 	.search-modal-grid {
 		padding: 0;
@@ -280,8 +311,10 @@
 	}
 
 	@media (max-width: 720px) {
-		.search-modal { max-width: 100%; }
-		.search-modal-body { grid-template-columns: 1fr; gap: 12px; }
+		/* Stacked, there isn't the height for two scrolling panes: the modal scrolls as one */
+		.search-modal { max-width: 100%; height: auto; }
+		.search-modal-body { grid-template-columns: 1fr; gap: 12px; padding: 14px; }
+		.search-modal-form, .search-modal-results { overflow-y: visible; padding: 0; }
 	}
 
 	@media (max-width: 768px) {

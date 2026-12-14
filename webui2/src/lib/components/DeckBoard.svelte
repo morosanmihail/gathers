@@ -7,7 +7,7 @@
 	// an availability note, so reusing the collection row would have meant adding a deck flag to it
 	// and to everything it renders.
 	import type { CardAvailability, DeckCard, TransferDirection } from '$lib/types';
-	import { deckRowKey, deckSlots, finishLabel } from '$lib/types';
+	import { bannedFormats, deckRowKey, deckSlots, finishLabel } from '$lib/types';
 	import { app } from '$lib/state.svelte';
 	import CardImageTooltip from './CardImageTooltip.svelte';
 	import DeckTile from './DeckTile.svelte';
@@ -34,28 +34,64 @@
 		activeKey?: string | null;
 		/** The row being dragged, from whichever board; null when nothing is. */
 		dragging?: DeckCard | null;
+		/**
+		 * Every row travelling with the drag: the selection, when the dragged row is part of it,
+		 * otherwise just the dragged row.
+		 */
+		dragGroup?: DeckCard[];
 		ondragcard?: (card: DeckCard | null) => void;
 		/** A row was dropped on this board; moves every copy of it here. */
 		ondropcard?: (card: DeckCard, toBoard: string) => void;
+		/** Mark cards banned in any format, and Game Changers. */
+		highlight?: boolean;
+		/** `deckRowKey`s of the rows picked for a bulk action. */
+		selected?: Set<string>;
+		/** How many rows are picked across every board, for the multi-card drag label. */
+		selectionSize?: number;
 	}
 
 	let {
 		deck, board, cards, availability = {}, boards, collections = [],
 		onAdjust, onMove, onTransfer, onclick, onhover, activeKey = null,
-		dragging = null, ondragcard, ondropcard
+		dragging = null, dragGroup = dragging ? [dragging] : [], ondragcard, ondropcard, highlight = false,
+		selected = new Set(), selectionSize = 0
 	}: Props = $props();
+
+	/** What the highlight marks a card with: the formats it's banned in, and whether it's a Game Changer. */
+	function flagsOf(card: DeckCard): { banned: string[]; gameChanger: boolean } {
+		if (!highlight) return { banned: [], gameChanger: false };
+		return { banned: bannedFormats(card), gameChanger: !!card.isGameChanger };
+	}
 
 	// Dragging only means something with somewhere else to drop
 	const canDrag = $derived(!!ondropcard && boards.length > 1);
-	// A drop back onto the board the row came from would be a no-op, so it isn't offered
-	const acceptsDrop = $derived(!!dragging && (dragging.board ?? '') !== board);
+	// A drop that would move nothing (every dragged row is already here) isn't offered
+	const acceptsDrop = $derived(!!dragging && dragGroup.some((c) => (c.board ?? '') !== board));
+	const draggingKeys = $derived(new Set(dragGroup.map(deckRowKey)));
+
+	/**
+	 * Dragging several cards: the browser's ghost would show only the one under the pointer, so
+	 * it's replaced with a label saying how many are going.
+	 */
+	function groupDragImage(e: DragEvent, count: number) {
+		const label = document.createElement('div');
+		label.className = 'deck-drag-count';
+		label.textContent = `${count} cards`;
+		document.body.appendChild(label);
+		e.dataTransfer?.setDragImage(label, -8, -8);
+		// The browser takes its snapshot during dragstart, so the element can go straight after
+		setTimeout(() => label.remove(), 0);
+	}
 	let dropHover = $state(0);
 
 	function dragStart(e: DragEvent, card: DeckCard) {
+		// Shift-dragging from a card draws a selection box instead, which the page handles
+		if (e.shiftKey) { e.preventDefault(); return; }
 		if (!e.dataTransfer) return;
 		e.dataTransfer.effectAllowed = 'move';
 		// Firefox won't start a drag without some data; the row itself travels in `dragging`
 		e.dataTransfer.setData('text/plain', card.name ?? card.id);
+		if (selected.has(deckRowKey(card)) && selectionSize > 1) groupDragImage(e, selectionSize);
 		ondragcard?.(card);
 	}
 
@@ -109,6 +145,19 @@
 	}
 </script>
 
+{#snippet flagPills(flags: { banned: string[]; gameChanger: boolean }, where: string)}
+	{#if flags.banned.length > 0 || flags.gameChanger}
+		<div class="deck-flags {where}">
+			{#if flags.banned.length > 0}
+				<span class="deck-flag deck-flag-banned" title="Banned in {flags.banned.join(', ')}">Banned</span>
+			{/if}
+			{#if flags.gameChanger}
+				<span class="deck-flag deck-flag-gc" title="On the Commander Game Changers list">Game Changer</span>
+			{/if}
+		</div>
+	{/if}
+{/snippet}
+
 <!-- The whole board is the drop target, so a card can land on an empty board or between
      tiles. `dropHover` counts enter/leave pairs, since entering a child leaves the parent. -->
 <section
@@ -128,21 +177,29 @@
 
 	{#if cards.length === 0}
 		<p class="deck-board-empty">
-			{acceptsDrop ? 'Drop a card here to move it to this board.' : 'Nothing on this board yet.'}
+			{acceptsDrop
+				? `Drop here to move ${dragGroup.length > 1 ? 'them' : 'it'} to this board.`
+				: 'Nothing on this board yet.'}
 		</p>
 	{:else if app.viewMode === 'art'}
 		<!-- One tile per row, its slots stacked; unfilled slots are in the badge
 		     ("1/4") and a row with nothing held yet is dimmed. -->
 		<div class="art-grid">
 			{#each cards as card (deckRowKey(card))}
+				{@const flags = flagsOf(card)}
 				<div
 					class="deck-drag"
-					class:dragging={dragging && deckRowKey(dragging) === deckRowKey(card)}
+					data-deck-key={deckRowKey(card)}
+					class:selected={selected.has(deckRowKey(card))}
+					class:flag-banned={flags.banned.length > 0}
+					class:flag-gc={flags.gameChanger}
+					class:dragging={draggingKeys.has(deckRowKey(card))}
 					draggable={canDrag}
 					role="presentation"
 					ondragstart={(e) => dragStart(e, card)}
 					ondragend={() => ondragcard?.(null)}
 				>
+				{@render flagPills(flags, 'deck-flags-art')}
 				<CardArtTile
 					{card}
 					copies={deckSlots(card)}
@@ -159,14 +216,20 @@
 	{:else if app.viewMode !== 'list'}
 		<div class="card-grid">
 			{#each cards as card (deckRowKey(card))}
+				{@const flags = flagsOf(card)}
 				<div
 					class="deck-drag"
-					class:dragging={dragging && deckRowKey(dragging) === deckRowKey(card)}
+					data-deck-key={deckRowKey(card)}
+					class:selected={selected.has(deckRowKey(card))}
+					class:flag-banned={flags.banned.length > 0}
+					class:flag-gc={flags.gameChanger}
+					class:dragging={draggingKeys.has(deckRowKey(card))}
 					draggable={canDrag}
 					role="presentation"
 					ondragstart={(e) => dragStart(e, card)}
 					ondragend={() => ondragcard?.(null)}
 				>
+				{@render flagPills(flags, 'deck-flags-tile')}
 				<DeckTile
 					{card}
 					{otherBoards}
@@ -189,9 +252,15 @@
 				{@const short = shortfall(card)}
 				{@const owned = inCollections(card)}
 				{@const missing = Math.max(0, (card.wantQuantity ?? 0) - (card.quantity ?? 0))}
+				{@const flags = flagsOf(card)}
 				<div
 					class="deck-row"
-					class:dragging={dragging && deckRowKey(dragging) === deckRowKey(card)}
+					data-deck-key={deckRowKey(card)}
+					class:selected={selected.has(deckRowKey(card))}
+					aria-selected={selected.has(deckRowKey(card))}
+					class:flag-banned={flags.banned.length > 0}
+					class:flag-gc={flags.gameChanger}
+					class:dragging={draggingKeys.has(deckRowKey(card))}
 					role="row"
 					tabindex="0"
 					draggable={canDrag}
@@ -210,6 +279,12 @@
 					<div class="deck-row-set mono"><SetTooltip setCode={card.setCode} /></div>
 
 					<div class="deck-row-note">
+						{#if flags.banned.length > 0}
+							<span class="deck-badge deck-badge-warn" title="Banned in {flags.banned.join(', ')}">Banned</span>
+						{/if}
+						{#if flags.gameChanger}
+							<span class="deck-badge deck-badge-gc" title="On the Commander Game Changers list">Game Changer</span>
+						{/if}
 						{#if missing > 0}
 							<span class="deck-badge deck-badge-want" title="Slots this board still has to fill">
 								{missing} to find

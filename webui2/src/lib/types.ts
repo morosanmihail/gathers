@@ -30,6 +30,20 @@ export interface DeckCard extends PartialBy<DeckEntry, 'timeAdded' | 'timeUpdate
 	imageUrl?: string;
 	finishes?: string[];
 	foilStyle?: string | null;
+	// The rest of the card's detail is spread onto the row as well; these are the fields the
+	// deck page sorts and flags by. Which of them is present depends on the game.
+	/** MTG */
+	colors?: string[];
+	/** MTG */
+	manaValue?: number;
+	/** MTG: format → "Legal" / "Banned" / "Restricted" / … */
+	legalities?: Record<string, string>;
+	/** MTG */
+	isGameChanger?: boolean;
+	/** Riftbound */
+	domains?: string[];
+	/** Pokemon */
+	energyTypes?: string[];
 }
 
 export type CardAvailability = components['schemas']['CardAvailability'];
@@ -48,6 +62,65 @@ export type TransferDirection = components['schemas']['DeckCardTransfer']['direc
 /** How many of a deck's slots a row fills: owned and wanted overlap, so never their sum. */
 export function deckSlots(card: { quantity: number; wantQuantity: number }): number {
 	return Math.max(card.quantity, card.wantQuantity);
+}
+
+/** How the deck page orders the cards on each board. `added` is the server's order. */
+export type DeckSort = 'added' | 'name' | 'colour' | 'manaValue';
+
+export const deckSorts: { value: DeckSort; label: string }[] = [
+	{ value: 'added', label: 'Date added' },
+	{ value: 'name', label: 'Name' },
+	{ value: 'colour', label: 'Colour' },
+	{ value: 'manaValue', label: 'Mana value' }
+];
+
+const MTG_COLOUR_ORDER = ['White', 'Blue', 'Black', 'Red', 'Green'];
+
+/**
+ * Where a card falls when sorting by colour, as [group, tiebreak]. MTG goes the usual way round
+ * the colour pie: the five mono colours in WUBRG order, then multicolour (fewest colours first),
+ * then colourless. Riftbound domains and Pokemon energy types have no such order, so they sort
+ * alphabetically by their combination.
+ */
+function colourKey(card: DeckCard): [number, string] {
+	if (card.colors) {
+		const colours = card.colors.filter((c) => MTG_COLOUR_ORDER.includes(c));
+		if (colours.length === 0) return [MTG_COLOUR_ORDER.length + 1, ''];
+		const indices = colours.map((c) => MTG_COLOUR_ORDER.indexOf(c)).sort();
+		if (indices.length === 1) return [indices[0], ''];
+		return [MTG_COLOUR_ORDER.length, `${indices.length}:${indices.join('')}`];
+	}
+	const other = card.domains ?? card.energyTypes;
+	if (other?.length) return [0, [...other].sort().join(',')];
+	return [MTG_COLOUR_ORDER.length + 1, ''];
+}
+
+function byName(a: DeckCard, b: DeckCard): number {
+	return (a.name ?? '').localeCompare(b.name ?? '');
+}
+
+/** A sorted copy of `cards`. Ties fall back to the name, so equal keys still read in order. */
+export function sortDeckCards(cards: DeckCard[], sort: DeckSort): DeckCard[] {
+	if (sort === 'added') return cards;
+	const out = cards.slice();
+	if (sort === 'name') return out.sort(byName);
+	if (sort === 'manaValue') {
+		// A card with no mana value (a land has 0; another game's card has none) goes last
+		const mv = (c: DeckCard) => c.manaValue ?? Number.POSITIVE_INFINITY;
+		return out.sort((a, b) => mv(a) - mv(b) || byName(a, b));
+	}
+	return out.sort((a, b) => {
+		const [ga, ta] = colourKey(a);
+		const [gb, tb] = colourKey(b);
+		return ga - gb || ta.localeCompare(tb) || (a.manaValue ?? 0) - (b.manaValue ?? 0) || byName(a, b);
+	});
+}
+
+/** The formats a card is banned in, by display name; empty for a card without legalities. */
+export function bannedFormats(card: { legalities?: Record<string, string> }): string[] {
+	return Object.entries(card.legalities ?? {})
+		.filter(([, status]) => status.toLowerCase() === 'banned')
+		.map(([format]) => legalityFormats.find((f) => f.value === format.toLowerCase())?.label ?? format);
 }
 
 /** Identifies one deck row: a card, in one finish, on one board. */

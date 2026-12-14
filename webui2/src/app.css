@@ -1405,6 +1405,100 @@ label.field-label {
 .deck-drag { min-width: 0; }
 .deck-drag[draggable='true'], .deck-row[draggable='true'] { cursor: grab; }
 .deck-drag.dragging, .deck-row.dragging { opacity: 0.4; }
+
+/* The deck page's toolbar stays in view under the site header; `top` is set inline from the
+   header's measured height. */
+.deck-toolbar {
+	position: sticky;
+	z-index: 90;
+}
+.deck-selection-bar {
+	flex-basis: 100%;
+	/* Same height whether it holds the hint or the controls */
+	min-height: 37px;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	padding-top: 8px;
+	border-top: 1px solid var(--border);
+}
+.deck-selection-hint { font-size: 0.78rem; color: var(--text2); }
+
+/* Picked for a bulk move */
+/* An outline round the whole card rather than its border, so it shows alongside the banned /
+   Game Changer frame instead of replacing it */
+.deck-drag.selected .card-tile,
+.deck-drag.selected .art-front {
+	outline: 2px solid var(--accent);
+	outline-offset: 3px;
+}
+.deck-drag.selected .card-tile { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+.deck-row.selected { background: var(--accent-glow); outline: 1px solid var(--accent); outline-offset: -1px; }
+
+/* The drag image when several cards are dragged at once; only ever on screen for the snapshot */
+.deck-drag-count {
+	position: fixed;
+	top: -100px;
+	left: 0;
+	padding: 4px 10px;
+	border-radius: 999px;
+	background: var(--accent);
+	color: #0d0d12;
+	font-size: 0.82rem;
+	font-weight: 700;
+	white-space: nowrap;
+}
+
+.deck-marquee {
+	position: fixed;
+	z-index: 95;
+	border: 1px solid var(--accent);
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+	border-radius: 2px;
+	pointer-events: none;
+}
+.deck-selecting, .deck-selecting * { user-select: none; -webkit-user-select: none; }
+
+/* The deck page's "Highlight banned & Game Changers": the card's frame takes the flag's colour,
+   and a label says which. Banned wins the frame when a card is both. */
+.deck-drag { position: relative; }
+.deck-drag.flag-gc .card-tile,
+.deck-drag.flag-gc .art-front {
+	border-color: var(--info);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--info) 45%, transparent);
+}
+.deck-drag.flag-banned .card-tile,
+.deck-drag.flag-banned .art-front {
+	border-color: var(--danger);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 45%, transparent);
+}
+.deck-row.flag-gc { box-shadow: inset 3px 0 0 var(--info); }
+.deck-row.flag-banned { box-shadow: inset 3px 0 0 var(--danger); }
+
+.deck-flags {
+	position: absolute;
+	z-index: 2;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	pointer-events: none;
+}
+.deck-flags-tile { top: 6px; left: 6px; right: 40px; }
+/* An art tile's badge sits bottom right, so the labels go bottom left */
+.deck-flags-art { bottom: 6px; left: 6px; right: 40px; flex-direction: column-reverse; align-items: flex-start; }
+.deck-flag {
+	pointer-events: auto;
+	font-size: 0.66rem;
+	font-weight: 700;
+	padding: 1px 6px;
+	border-radius: 10px;
+	color: #fff;
+	box-shadow: var(--shadow-sm);
+	white-space: nowrap;
+}
+.deck-flag-banned { background: var(--danger); }
+.deck-flag-gc { background: var(--info); }
 .deck-detail-board { height: 28px; padding: 3px 6px; font-size: 0.82rem; }
 
 .deck-board-header {
@@ -1526,6 +1620,11 @@ label.field-label {
 .deck-badge-warn {
 	background: color-mix(in srgb, var(--danger) 18%, transparent);
 	color: var(--danger);
+}
+
+.deck-badge-gc {
+	background: color-mix(in srgb, var(--info) 18%, transparent);
+	color: var(--info);
 }
 
 .deck-badge-want {
