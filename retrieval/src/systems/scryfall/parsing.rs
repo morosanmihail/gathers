@@ -181,6 +181,10 @@ pub fn parse_card(card: &Map<String, Value>) -> Option<Card> {
             .get("reserved")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        is_game_changer: card
+            .get("game_changer")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         is_promo: card.get("promo").and_then(Value::as_bool).unwrap_or(false),
         is_reprint: card
             .get("reprint")

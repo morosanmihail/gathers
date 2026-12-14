@@ -114,6 +114,9 @@ pub struct APICard {
     pub foil_style: Option<String>,
     #[serde(rename = "isReserved")]
     pub is_reserved: bool,
+    /// On the Commander Game Changers list.
+    #[serde(rename = "isGameChanger")]
+    pub is_game_changer: bool,
     #[serde(rename = "isPromo")]
     pub is_promo: bool,
     #[serde(rename = "isReprint")]
@@ -163,6 +166,7 @@ impl From<MagicCard> for APICard {
             finishes: value.finishes,
             foil_style: value.foil_style,
             is_reserved: value.is_reserved,
+            is_game_changer: value.is_game_changer,
             is_promo: value.is_promo,
             is_reprint: value.is_reprint,
             border_color: value.border_color,

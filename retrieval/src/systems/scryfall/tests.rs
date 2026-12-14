@@ -786,3 +786,13 @@ async fn test_bulk_search_cards_empty() -> eyre::Result<()> {
     assert!(results.is_empty());
     Ok(())
 }
+
+#[test]
+fn parses_game_changer_flag() {
+    assert!(!as_magic(parse_fixture(LIGHTNING_BOLT)).is_game_changer);
+
+    let mut value: Value = serde_json::from_str(LIGHTNING_BOLT).unwrap();
+    value["game_changer"] = Value::Bool(true);
+    let card = as_magic(parse_card(value.as_object().unwrap()).unwrap());
+    assert!(card.is_game_changer);
+}
