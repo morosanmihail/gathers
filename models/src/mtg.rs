@@ -40,6 +40,9 @@ pub struct MagicCard {
     #[serde(default)]
     pub foil_style: Option<String>,
     pub is_reserved: bool,
+    /// On the Commander Game Changers list.
+    #[serde(default)]
+    pub is_game_changer: bool,
     pub is_promo: bool,
     pub is_reprint: bool,
     pub border_color: String,
@@ -119,6 +122,7 @@ impl Default for MagicCard {
             finishes: vec![],
             foil_style: None,
             is_reserved: false,
+            is_game_changer: false,
             is_promo: false,
             is_reprint: false,
             border_color: "".to_string(),

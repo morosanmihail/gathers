@@ -34,6 +34,7 @@
 
 	const flags = $derived.by(() => {
 		const out: string[] = [];
+		if (mtg.isGameChanger) out.push('Game Changer');
 		if (mtg.isReserved) out.push('Reserved List');
 		if (mtg.isPromo) out.push('Promo');
 		if (mtg.isReprint) out.push('Reprint');

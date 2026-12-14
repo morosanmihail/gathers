@@ -62,6 +62,7 @@ pub struct SqlCard {
     pub finishes: String,
     pub promo_types: String,
     pub is_reserved: bool,
+    pub is_game_changer: bool,
     pub is_promo: bool,
     pub is_reprint: bool,
     pub border_color: String,
@@ -127,6 +128,9 @@ impl SqlCard {
                 .unwrap_or_default(),
             // mtgjson stores these boolean columns as 1 for true and NULL (not 0) for false.
             is_reserved: row.get::<_, Option<bool>>("isReserved")?.unwrap_or(false),
+            is_game_changer: row
+                .get::<_, Option<bool>>("isGameChanger")?
+                .unwrap_or(false),
             is_promo: row.get::<_, Option<bool>>("isPromo")?.unwrap_or(false),
             is_reprint: row.get::<_, Option<bool>>("isReprint")?.unwrap_or(false),
             border_color: row
@@ -216,6 +220,7 @@ impl From<SqlCard> for MagicCard {
             finishes,
             foil_style,
             is_reserved: value.is_reserved,
+            is_game_changer: value.is_game_changer,
             is_promo: value.is_promo,
             is_reprint: value.is_reprint,
             border_color: value.border_color,

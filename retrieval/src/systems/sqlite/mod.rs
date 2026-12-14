@@ -245,7 +245,7 @@ fn select_base() -> String {
         "SELECT a.uuid, a.name, a.setCode, a.rarity, a.artist, a.colorIdentity, a.text, \
          b.scryfallId, a.number, a.subtypes, a.supertypes, a.types, a.manaCost, a.manaValue, \
          a.type, a.power, a.toughness, a.loyalty, a.defense, a.keywords, a.colors, a.finishes, \
-         a.promoTypes, a.isReserved, a.isPromo, a.isReprint, a.borderColor, a.frameEffects, a.isFullArt, \
+         a.promoTypes, a.isReserved, a.isGameChanger, a.isPromo, a.isReprint, a.borderColor, a.frameEffects, a.isFullArt, \
          a.watermark, a.flavorText, s.name AS set_name, {legality_cols} \
          FROM cards as a \
          JOIN cardIdentifiers as b ON a.uuid = b.uuid \

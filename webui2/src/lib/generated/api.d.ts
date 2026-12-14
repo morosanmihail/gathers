@@ -2728,6 +2728,8 @@ export interface components {
             frameEffects: string[];
             id: string;
             isFullArt: boolean;
+            /** @description On the Commander Game Changers list. */
+            isGameChanger: boolean;
             isPromo: boolean;
             isReprint: boolean;
             isReserved: boolean;

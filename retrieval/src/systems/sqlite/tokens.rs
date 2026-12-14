@@ -73,7 +73,7 @@ pub(super) fn token_select_base(conn: &Connection) -> eyre::Result<Option<String
          COALESCE(a.subtypes, '') AS subtypes, COALESCE(a.supertypes, '') AS supertypes, \
          COALESCE(a.types, '') AS types, a.manaCost, NULL AS manaValue, a.type, a.power, \
          a.toughness, NULL AS loyalty, NULL AS defense, a.keywords, a.colors, a.finishes, \
-         a.promoTypes, NULL AS isReserved, a.isPromo, a.isReprint, a.borderColor, a.frameEffects, a.isFullArt, \
+         a.promoTypes, NULL AS isReserved, NULL AS isGameChanger, a.isPromo, a.isReprint, a.borderColor, a.frameEffects, a.isFullArt, \
          a.watermark, a.flavorText, {set_name} AS set_name, {legality_cols} \
          FROM tokens AS a \
          JOIN tokenIdentifiers AS b ON a.uuid = b.uuid"
