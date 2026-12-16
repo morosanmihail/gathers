@@ -201,6 +201,11 @@ pub fn deck_routes() -> ApiRouter<GathersState> {
             )
             .await
             .map_err(|e| storage_error("Failed to adjust deck card", e))?;
+        // Deck cards are priced like collection cards, so a card first seen in a deck has history
+        // from the day it was added, as `cards_add` does for collections
+        if (input.quantity > 0 || input.want_quantity > 0) && storage.price_history_enabled() {
+            crate::price_history::spawn_record_cards(&state, provider.clone(), vec![input.id.clone()]);
+        }
 
         Ok(Json(card.map(DeckCard::from)))
     }

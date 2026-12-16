@@ -335,8 +335,8 @@ pub trait PersistenceSystemTrait {
     /// other price history methods do nothing and return nothing.
     fn price_history_enabled(&self) -> bool;
 
-    /// Every distinct card, in any collection, stored under `provider` —
-    /// owned or only wanted.
+    /// Every distinct card, in any collection or deck, stored under
+    /// `provider` — owned or only wanted.
     fn tracked_card_uuids(
         &self,
         provider: &str,

@@ -170,6 +170,31 @@ async fn tracked_uuids_cover_all_collections_and_wants() {
 }
 
 #[tokio::test]
+async fn tracked_uuids_cover_decks() {
+    let mut p = SQLitePersistenceSystem::new(true, None).unwrap();
+    let a = new_collection(&mut p, "A".to_string()).await;
+    let deck = p.add_collection("D".to_string(), models::CollectionKind::Deck).await.unwrap();
+    p.add_card_to_collection(&a, &"c1".to_string(), "", 1, OLD_TIME, "prov").await.unwrap();
+    // c1 is in both, c2 only in the deck (owned), c3 only wanted by the deck
+    for (uuid, quantity, want) in [("c1", 1, 0), ("c2", 2, 0), ("c3", 0, 1)] {
+        p.deck_mut(&deck)
+            .adjust_card(&uuid.to_string(), "", "Mainboard", quantity, want, OLD_TIME, "prov")
+            .await
+            .unwrap();
+    }
+    p.deck_mut(&deck)
+        .adjust_card(&"c4".to_string(), "", "Mainboard", 1, 0, OLD_TIME, "other")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        p.tracked_card_uuids("prov").await.unwrap(),
+        vec!["c1".to_string(), "c2".to_string(), "c3".to_string()]
+    );
+    assert_eq!(p.tracked_card_uuids("other").await.unwrap(), vec!["c4".to_string()]);
+}
+
+#[tokio::test]
 async fn price_db_is_a_separate_file() {
     let dir = tempfile::tempdir().unwrap();
     let storage = dir.path().join("storage.db").to_string_lossy().into_owned();
