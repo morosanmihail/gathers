@@ -89,7 +89,7 @@ async fn record(system: &RetrievalSystem, storage: &mut PersistenceSystem, uuids
     }
 }
 
-/// Records the current prices of every card collections track from `system`.
+/// Records the current prices of every card collections and decks track from `system`.
 /// With `only_if_empty`, does nothing once anything has been recorded for
 /// it — used to seed the history on startup.
 pub async fn snapshot_tracked(
