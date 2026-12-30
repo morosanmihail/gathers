@@ -6,7 +6,7 @@ mod update;
 pub(crate) use prices::RIFTBOUND;
 pub use prices::{RIFTBOUND_PRICES_FILE, download_riftbound_prices};
 
-use std::{collections::HashMap, collections::HashSet, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use ::models::{
     Card, CardID, CollectorNumber, Set, SetCode,
@@ -15,7 +15,6 @@ use ::models::{
 use models::SqlCard;
 use rusqlite::{Connection, params};
 use tokio::sync::Mutex;
-use tracing::info;
 
 use crate::prices::{PriceSource, TcgCsvPriceSource};
 use crate::systems::tcgcsv::PricesDb;
@@ -114,34 +113,19 @@ pub(crate) async fn build_riftbound_db(path: &str) -> eyre::Result<()> {
     .map_err(|e| eyre::eyre!("build_riftbound_db task panicked: {e}"))?
 }
 
-/// Inserts `cards` into the db at `db_path`, skipping any card whose set
-/// (`set_id`) already has at least one row — the assumption being that a
-/// set already saved (even if stale) doesn't need redownloading. There's
-/// no per-set fetch for Riftbound (the upstream API returns every card in
-/// one response), so this only saves redundant writes, not requests — but
-/// it does mean a transient upstream issue that silently returns a
-/// partial card list can't clobber sets already known to be complete.
+/// Upserts `cards` into the db at `db_path`, by id. Every card the scrape
+/// returned is written, so cards added to a set after it was first scraped
+/// (a set's preview cards show up in the gallery well before the rest of
+/// it) are picked up, and upstream corrections replace the stored rows.
+/// Nothing is ever deleted, so a transient upstream issue that silently
+/// returns a partial card list can't remove cards already saved.
 fn upsert_riftbound_cards(db_path: &str, cards: &[SimplifiedCard]) -> eyre::Result<()> {
     let mut conn = Connection::open(db_path)?;
     let tx = conn.transaction()?;
 
     tx.execute_batch(CREATE_CARDS_TABLE)?;
 
-    let existing_sets: HashSet<String> = {
-        let mut stmt = tx.prepare("SELECT DISTINCT set_id FROM cards WHERE set_id IS NOT NULL")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-        rows.flatten().collect()
-    };
-
-    let mut skipped_sets = HashSet::new();
     for card in cards {
-        if let Some(set) = &card.set
-            && existing_sets.contains(set)
-        {
-            skipped_sets.insert(set.clone());
-            continue;
-        }
-
         let collector_number: Option<String> = card.collector_number.as_ref().and_then(|v| {
             if v.is_null() {
                 None
@@ -172,13 +156,6 @@ fn upsert_riftbound_cards(db_path: &str, cards: &[SimplifiedCard]) -> eyre::Resu
                 card.ability_html.as_deref(),
             ],
         )?;
-    }
-
-    if !skipped_sets.is_empty() {
-        info!(
-            count = skipped_sets.len(),
-            "Skipped already-scraped Riftbound sets"
-        );
     }
 
     tx.commit()?;
