@@ -40,49 +40,69 @@ fn test_upsert_inserts_into_empty_db() {
 }
 
 #[test]
-fn test_upsert_skips_set_already_present() {
+fn test_upsert_adds_cards_to_a_set_already_present() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("riftbound.db");
     let db_path = db_path.to_str().unwrap();
 
-    // First pass: OGN set saved.
-    upsert_riftbound_cards(db_path, &[card("c1", "OGN", "Original Name")]).unwrap();
+    // First pass: only a set's preview cards are in the gallery.
+    upsert_riftbound_cards(db_path, &[card("rad-179-167", "RAD", "Aphelios")]).unwrap();
 
-    // Second pass: upstream "changed" c1's name and added a brand-new set.
-    // OGN must be left untouched; the new set must still be inserted.
+    // Second pass: the rest of the set has been released.
     let second_pass = vec![
-        card("c1", "OGN", "Renamed By Upstream"),
-        card("c2", "NEW", "New Set Card"),
+        card("rad-179-167", "RAD", "Aphelios"),
+        card("rad-015-167", "RAD", "Akali"),
+        card("rad-sp2-005", "RAD", "Akali"),
     ];
     upsert_riftbound_cards(db_path, &second_pass).unwrap();
 
-    let names = card_names(db_path);
     assert_eq!(
-        names,
+        card_names(db_path),
         vec![
-            ("c1".to_string(), "Original Name".to_string()),
-            ("c2".to_string(), "New Set Card".to_string())
+            ("rad-015-167".to_string(), "Akali".to_string()),
+            ("rad-179-167".to_string(), "Aphelios".to_string()),
+            ("rad-sp2-005".to_string(), "Akali".to_string()),
         ],
-        "card from already-known set must not be re-written, new set must still be added"
+        "cards added to a set after its first scrape must be saved"
     );
 }
 
 #[test]
-fn test_upsert_card_without_set_always_processed() {
+fn test_upsert_replaces_changed_cards() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("riftbound.db");
     let db_path = db_path.to_str().unwrap();
 
+    upsert_riftbound_cards(db_path, &[card("c1", "OGN", "Original Name")]).unwrap();
+    upsert_riftbound_cards(db_path, &[card("c1", "OGN", "Corrected Name")]).unwrap();
+
+    assert_eq!(
+        card_names(db_path),
+        vec![("c1".to_string(), "Corrected Name".to_string())]
+    );
+}
+
+#[test]
+fn test_upsert_partial_list_keeps_cards_already_saved() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("riftbound.db");
+    let db_path = db_path.to_str().unwrap();
+
+    upsert_riftbound_cards(
+        db_path,
+        &[card("c1", "OGN", "Card One"), card("c2", "SFD", "Card Two")],
+    )
+    .unwrap();
+    // Upstream returns only part of the list.
     upsert_riftbound_cards(db_path, &[card("c1", "OGN", "Card One")]).unwrap();
 
-    let mut no_set = card("c2", "OGN", "Should Be Skipped Set");
-    no_set.set = None;
-    upsert_riftbound_cards(db_path, &[no_set]).unwrap();
-
-    let names = card_names(db_path);
-    assert!(
-        names.iter().any(|(id, _)| id == "c2"),
-        "card with no set must not be skipped by the set-skip logic"
+    assert_eq!(
+        card_names(db_path),
+        vec![
+            ("c1".to_string(), "Card One".to_string()),
+            ("c2".to_string(), "Card Two".to_string())
+        ],
+        "a partial card list must not remove cards already saved"
     );
 }
 
